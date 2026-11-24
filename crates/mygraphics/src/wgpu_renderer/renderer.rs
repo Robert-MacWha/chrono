@@ -1,12 +1,14 @@
 use crate::wgpu_renderer::render_pipeline::MyRenderPipeline;
+use egui_wgpu::ScreenDescriptor;
 use mygraphics_shaders::ShaderConstants;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::wgt::CommandEncoderDescriptor;
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
-    BufferUsages, Color, Device, LoadOp, Operations, Queue, RenderPassColorAttachment,
-    RenderPassDescriptor, ShaderStages, StoreOp, TextureFormat, TextureView,
+    BufferUsages, Color, CommandBuffer, CommandEncoder, Device, LoadOp, Operations, Queue,
+    RenderPassColorAttachment, RenderPassDescriptor, ShaderStages, StoreOp, TextureFormat,
+    TextureView,
 };
 
 pub struct MyRenderer {
@@ -14,6 +16,7 @@ pub struct MyRenderer {
     pub queue: Queue,
     global_bind_group_layout: GlobalBindGroupLayout,
     pipeline: MyRenderPipeline,
+    ui_renderer: egui_wgpu::Renderer,
 }
 
 #[derive(Debug, Clone)]
@@ -26,19 +29,23 @@ impl MyRenderer {
     pub fn new(device: Device, queue: Queue, out_format: TextureFormat) -> anyhow::Result<Self> {
         let global_bind_group_layout = GlobalBindGroupLayout::new(&device);
         let pipeline = MyRenderPipeline::new(&device, &global_bind_group_layout, out_format)?;
+        let ui_renderer = egui_wgpu::Renderer::new(&device, out_format, Default::default());
 
         Ok(Self {
             global_bind_group_layout,
             pipeline,
+            ui_renderer,
             device,
             queue,
         })
     }
 
     pub fn render(
-        &self,
+        &mut self,
         shader_constants: &ShaderConstants,
         output: TextureView,
+        ui_ctx: &egui::Context,
+        ui: egui::FullOutput,
     ) -> anyhow::Result<()> {
         let global_bind_group = self
             .global_bind_group_layout
@@ -69,8 +76,63 @@ impl MyRenderer {
         self.pipeline.draw(&mut rpass, &global_bind_group);
         drop(rpass);
 
-        self.queue.submit(std::iter::once(cmd.finish()));
+        let ui_cmds = self.draw_ui(&mut cmd, &output, ui_ctx, ui);
+        self.queue
+            .submit(ui_cmds.into_iter().chain(std::iter::once(cmd.finish())));
         Ok(())
+    }
+
+    /// Draws the egui output on top of `output`.  Returns command buffers that
+    /// must be submitted before `cmd`.
+    fn draw_ui(
+        &mut self,
+        cmd: &mut CommandEncoder,
+        output: &TextureView,
+        ui_ctx: &egui::Context,
+        mut ui: egui::FullOutput,
+    ) -> Vec<CommandBuffer> {
+        let size = output.texture().size();
+        let screen = ScreenDescriptor {
+            size_in_pixels: [size.width, size.height],
+            pixels_per_point: ui.pixels_per_point,
+        };
+        let primitives = ui_ctx.tessellate(ui.shapes, ui.pixels_per_point);
+
+        for (id, deltas) in ui.textures_delta.set.drain() {
+            for delta in deltas {
+                self.ui_renderer
+                    .update_texture(&self.device, &self.queue, id, &delta);
+            }
+        }
+        let ui_cmds =
+            self.ui_renderer
+                .update_buffers(&self.device, &self.queue, cmd, &primitives, &screen);
+
+        let mut rpass = cmd
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("ui renderpass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        self.ui_renderer.render(&mut rpass, &primitives, &screen);
+        drop(rpass);
+
+        for id in ui.textures_delta.free.drain() {
+            self.ui_renderer.free_texture(&id);
+        }
+        ui_cmds
     }
 }
 

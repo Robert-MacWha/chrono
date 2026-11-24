@@ -33,7 +33,8 @@ pub fn main() -> anyhow::Result<()> {
 pub struct App(Option<State>);
 
 struct State {
-    start: Instant,
+    timer: FrameTimer,
+    egui_state: egui_winit::State,
     window: Arc<Window>,
     renderer: MyRenderer,
     swapchain: MySwapchainManager<'static>,
@@ -96,8 +97,17 @@ impl State {
             surface,
         );
         let renderer = MyRenderer::new(device, queue, swapchain.format())?;
+        let egui_state = egui_winit::State::new(
+            egui::Context::default(),
+            egui::ViewportId::ROOT,
+            &*window,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(renderer.device.limits().max_texture_dimension_2d as usize),
+        );
         Ok(Self {
-            start: Instant::now(),
+            timer: FrameTimer::new(),
+            egui_state,
             window,
             swapchain,
             renderer,
@@ -110,24 +120,32 @@ impl State {
         _id: WindowId,
         event: WindowEvent,
     ) -> anyhow::Result<()> {
+        // We redraw every frame regardless, so egui's repaint hint is unused.
+        let _ = self.egui_state.on_window_event(&self.window, &event);
+
         match event {
             WindowEvent::RedrawRequested => {
+                self.timer.tick();
                 self.swapchain.render(|render_target| {
                     let aspect_ratio = render_target.texture().width() as f32
                         / render_target.texture().height() as f32;
+                    let ui = run_ui(&mut self.egui_state, &self.window, &self.timer);
 
                     self.renderer.render(
                         &ShaderConstants {
                             camera: Camera {
-                                pos: vec3(0., 0., 0.),
-                                dir: vec3(0., 0., 1.),
+                                // pos: vec3(0., 4., -10.),
+                                pos: vec3(0., 2., -5.),
+                                dir: vec3(0.2, -0.5, 1.),
                                 fov: 70f32.to_radians(),
                                 aspect_ratio,
                             },
-                            time: self.start.elapsed().as_secs_f32(),
+                            time: self.timer.elapsed(),
                             _pad: Default::default(),
                         },
                         render_target,
+                        self.egui_state.egui_ctx(),
+                        ui,
                     )
                 })?;
                 self.window.request_redraw();
@@ -146,5 +164,61 @@ impl State {
             _ => (),
         }
         Ok(())
+    }
+}
+
+fn run_ui(
+    egui_state: &mut egui_winit::State,
+    window: &Window,
+    timer: &FrameTimer,
+) -> egui::FullOutput {
+    let input = egui_state.take_egui_input(window);
+    let mut output = egui_state.egui_ctx().run_pass(input, |ctx| {
+        egui::Window::new("Stats").show(ctx, |ui| {
+            ui.label(format!("frame: {}", timer.frame));
+            ui.label(format!("time: {:.2}s", timer.elapsed()));
+            ui.label(format!(
+                "frame time: {:.2}ms ({:.0} fps)",
+                timer.frame_time * 1000.,
+                1. / timer.frame_time
+            ));
+        });
+    });
+    egui_state.handle_platform_output(window, std::mem::take(&mut output.platform_output));
+    output
+}
+
+struct FrameTimer {
+    start: Instant,
+    last_frame: Instant,
+    frame: u64,
+    /// Smoothed seconds per frame.
+    frame_time: f32,
+}
+
+impl FrameTimer {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            start: now,
+            last_frame: now,
+            frame: 0,
+            frame_time: 0.,
+        }
+    }
+
+    /// Call once at the start of every frame.
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32();
+        self.last_frame = now;
+        self.frame += 1;
+        // Exponential moving average so the readout doesn't flicker.
+        self.frame_time += (dt - self.frame_time) * 0.05;
+    }
+
+    /// Seconds since startup.
+    fn elapsed(&self) -> f32 {
+        self.start.elapsed().as_secs_f32()
     }
 }

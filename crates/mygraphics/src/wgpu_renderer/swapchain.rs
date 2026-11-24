@@ -115,7 +115,7 @@ impl<'a> MySwapchainManager<'a> {
         // force srgb surface format
         surface_config.view_formats.push(self.format);
         // limit framerate to vsync
-        surface_config.present_mode = wgpu::PresentMode::AutoVsync;
+        surface_config.present_mode = wgpu::PresentMode::AutoNoVsync;
         self.surface.configure(&self.device, &surface_config);
 
         self.active = Some(ActiveConfiguration { size });
