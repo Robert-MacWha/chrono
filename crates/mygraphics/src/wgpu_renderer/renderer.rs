@@ -16,6 +16,12 @@ pub struct MyRenderer {
     pipeline: MyRenderPipeline,
 }
 
+#[derive(Debug, Clone)]
+pub struct GlobalBindGroupLayout(pub BindGroupLayout);
+
+#[derive(Debug, Clone)]
+pub struct GlobalBindGroup(pub BindGroup);
+
 impl MyRenderer {
     pub fn new(device: Device, queue: Queue, out_format: TextureFormat) -> anyhow::Result<Self> {
         let global_bind_group_layout = GlobalBindGroupLayout::new(&device);
@@ -67,9 +73,6 @@ impl MyRenderer {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct GlobalBindGroupLayout(pub BindGroupLayout);
-
 impl GlobalBindGroupLayout {
     pub fn new(device: &Device) -> Self {
         Self(device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -115,6 +118,3 @@ impl GlobalBindGroupLayout {
         }))
     }
 }
-
-#[derive(Debug, Clone)]
-pub struct GlobalBindGroup(pub BindGroup);

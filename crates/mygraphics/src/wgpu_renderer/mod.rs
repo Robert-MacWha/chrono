@@ -1,8 +1,9 @@
 use crate::wgpu_renderer::renderer::MyRenderer;
 use crate::wgpu_renderer::swapchain::MySwapchainManager;
 use anyhow::Context;
-use glam::Vec2;
+use glam::vec3;
 use mygraphics_shaders::ShaderConstants;
+use mygraphics_shaders::camera::Camera;
 use pollster::block_on;
 use std::sync::Arc;
 use std::time::Instant;
@@ -31,6 +32,13 @@ pub fn main() -> anyhow::Result<()> {
 #[derive(Default)]
 pub struct App(Option<State>);
 
+struct State {
+    start: Instant,
+    window: Arc<Window>,
+    renderer: MyRenderer,
+    swapchain: MySwapchainManager<'static>,
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.0.is_none() {
@@ -42,13 +50,6 @@ impl ApplicationHandler for App {
         let state = self.0.as_mut().unwrap();
         state.window_event(event_loop, id, event).unwrap();
     }
-}
-
-struct State {
-    start: Instant,
-    window: Arc<Window>,
-    renderer: MyRenderer,
-    swapchain: MySwapchainManager<'static>,
 }
 
 impl State {
@@ -112,11 +113,19 @@ impl State {
         match event {
             WindowEvent::RedrawRequested => {
                 self.swapchain.render(|render_target| {
+                    let aspect_ratio = render_target.texture().width() as f32
+                        / render_target.texture().height() as f32;
+
                     self.renderer.render(
                         &ShaderConstants {
+                            camera: Camera {
+                                pos: vec3(0., 0., 0.),
+                                dir: vec3(0., 0., 1.),
+                                fov: 70f32.to_radians(),
+                                aspect_ratio,
+                            },
                             time: self.start.elapsed().as_secs_f32(),
-                            speed: 0.2,
-                            offset: Vec2::new(0., 0.),
+                            _pad: Default::default(),
                         },
                         render_target,
                     )
