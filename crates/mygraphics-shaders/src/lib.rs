@@ -18,6 +18,7 @@ pub mod sphere;
 const STEPS: usize = 1024;
 const EPSILON: f32 = 0.001;
 const VOXEL_SIZE: f32 = 0.1;
+const DIAG: f32 = 1.73205080757 * VOXEL_SIZE; // sqrt(3) * VOXEL_SIZE
 
 #[derive(Copy, Clone, Pod, Zeroable)]
 #[repr(C)]
@@ -73,53 +74,50 @@ fn raymarch(ray: &Ray, sdf: &impl SDF) -> f32 {
 
 fn voxel_raymarch(ray: &Ray, sdf: &impl SDF) -> f32 {
     let center_offset = Vec3::splat(VOXEL_SIZE) / 2.;
-
     let step = Vec3::splat(VOXEL_SIZE).copysign(ray.dir());
     let delta = VOXEL_SIZE / ray.dir().abs();
 
-    let mut pos = (ray.pos() * VOXEL_SIZE).floor() / VOXEL_SIZE;
-    let mut tmax = (pos - ray.pos() + step.max(Vec3::ZERO)) / ray.dir();
+    let (mut pos, mut tmax) = voxel_at(ray, 0., step);
+    let mut t = 0.;
 
-    let mut axis = 0;
     for _ in 0..STEPS {
         // Check for hit at current pos
         let res = sdf.sdf_distance(&(pos + center_offset));
         if res < EPSILON {
-            // Can't just use `tmax[axis] - delta[axis]` because
-            // it requires `OpPhi` which isn't available in WGSL
-            let t = match axis {
-                0 => tmax.x - delta.x,
-                1 => tmax.y - delta.y,
-                _ => tmax.z - delta.z,
-            };
             return t;
         }
 
-        // Step to next axis where tmax is smallest
-        if tmax.x < tmax.y {
-            if tmax.x < tmax.z {
-                axis = 0;
-                pos.x += step.x;
-                tmax.x += delta.x;
-            } else {
-                axis = 2;
-                pos.z += step.z;
-                tmax.z += delta.z;
-            }
+        // Skip voxels known to be empty
+        let skip = res - EPSILON - DIAG;
+        if skip > VOXEL_SIZE {
+            t = tmax.min_element() + skip;
+            (pos, tmax) = voxel_at(ray, t, step);
+            continue;
+        }
+
+        // DDA: Step to next axis where tmax is smallest
+        if tmax.x < tmax.y && tmax.x < tmax.z {
+            t = tmax.x;
+            pos.x += step.x;
+            tmax.x += delta.x;
+        } else if tmax.y < tmax.z {
+            t = tmax.y;
+            pos.y += step.y;
+            tmax.y += delta.y;
         } else {
-            if tmax.y < tmax.z {
-                axis = 1;
-                pos.y += step.y;
-                tmax.y += delta.y;
-            } else {
-                axis = 2;
-                pos.z += step.z;
-                tmax.z += delta.z;
-            }
+            t = tmax.z;
+            pos.z += step.z;
+            tmax.z += delta.z;
         }
     }
 
     return -1.;
+}
+
+fn voxel_at(ray: &Ray, t: f32, step: Vec3) -> (Vec3, Vec3) {
+    let pos = (ray.at(t) / VOXEL_SIZE).floor() * VOXEL_SIZE;
+    let tmax = (pos - ray.pos() + step.max(Vec3::ZERO)) / ray.dir();
+    (pos, tmax)
 }
 
 fn world_sdf(time: f32) -> impl SDF {
