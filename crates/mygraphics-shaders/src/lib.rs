@@ -47,13 +47,14 @@ pub fn main_fs(
 ) {
     let ray = constants.camera.view_ray(vtx_uv);
     let sdf = world_sdf(constants.time);
-    // let t = raymarch(&ray, &sdf);
     let t = voxel_raymarch(&ray, &sdf);
 
-    let color = if t == -1. {
-        background_color(&ray.dir())
-    } else {
-        sdf.sdf_color(&ray.at(t))
+    let color = match t {
+        Some((hit, steps)) => {
+            // sdf.sdf_color(&hit)
+            Vec3::splat(steps as f32 / STEPS as f32)
+        }
+        None => background_color(&ray.dir()),
     };
     *output = Vec4::from((color, 1.));
 }
@@ -72,7 +73,7 @@ fn raymarch(ray: &Ray, sdf: &impl SDF) -> f32 {
     return -1.;
 }
 
-fn voxel_raymarch(ray: &Ray, sdf: &impl SDF) -> f32 {
+fn voxel_raymarch(ray: &Ray, sdf: &impl SDF) -> Option<(Vec3, usize)> {
     let center_offset = Vec3::splat(VOXEL_SIZE) / 2.;
     let step = Vec3::splat(VOXEL_SIZE).copysign(ray.dir());
     let delta = VOXEL_SIZE / ray.dir().abs();
@@ -80,11 +81,12 @@ fn voxel_raymarch(ray: &Ray, sdf: &impl SDF) -> f32 {
     let (mut pos, mut tmax) = voxel_at(ray, 0., step);
     let mut t = 0.;
 
-    for _ in 0..STEPS {
+    for i in 0..STEPS {
         // Check for hit at current pos
         let res = sdf.sdf_distance(&(pos + center_offset));
         if res < EPSILON {
-            return t;
+            let _ = t;
+            return Some((pos + center_offset, i));
         }
 
         // Skip voxels known to be empty
@@ -111,7 +113,7 @@ fn voxel_raymarch(ray: &Ray, sdf: &impl SDF) -> f32 {
         }
     }
 
-    return -1.;
+    return None;
 }
 
 fn voxel_at(ray: &Ray, t: f32, step: Vec3) -> (Vec3, Vec3) {
@@ -125,7 +127,9 @@ fn world_sdf(time: f32) -> impl SDF {
     let sphere = Sphere::new(vec3(time.cos(), time.sin(), 4.), 1.).color(vec3(1., 0., 0.));
     let b = Box::new(vec3(2., 0., 3.5), vec3(0.5, 1., 0.5)).color(vec3(0., 0., 1.));
 
-    ground.smooth_union(b, 0.2).smooth_union(sphere, 0.2)
+    ground
+        .smooth_union(b, 0.2)
+        .smooth_union(sphere.repeat_x(4.), 0.2)
 }
 
 fn background_color(dir: &Vec3) -> Vec3 {

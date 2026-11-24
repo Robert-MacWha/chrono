@@ -1,4 +1,6 @@
-use glam::{Vec3, Vec3A};
+use glam::{Vec3, Vec3A, vec3};
+#[cfg(target_arch = "spirv")]
+use spirv_std::num_traits::Float;
 
 pub trait SDF: Sized {
     fn sdf_distance(&self, pos: &Vec3) -> f32;
@@ -31,6 +33,18 @@ pub trait SDF: Sized {
     fn smooth_intersect<R: SDF>(self, rhs: R, k: f32) -> SmoothIntersection<Self, R> {
         SmoothIntersection(self, rhs, k)
     }
+
+    fn repeat_x(self, s: f32) -> RepeatedX<Self> {
+        RepeatedX(self, s)
+    }
+
+    fn repeat_y(self, s: f32) -> RepeatedY<Self> {
+        RepeatedY(self, s)
+    }
+
+    fn repeat_z(self, s: f32) -> RepeatedZ<Self> {
+        RepeatedZ(self, s)
+    }
 }
 
 pub struct Colored<A: SDF>(A, Vec3A);
@@ -40,6 +54,9 @@ pub struct Intersection<A: SDF, B: SDF>(A, B);
 pub struct SmoothUnion<A: SDF, B: SDF>(A, B, f32);
 pub struct SmoothSubtraction<A: SDF, B: SDF>(A, B, f32);
 pub struct SmoothIntersection<A: SDF, B: SDF>(A, B, f32);
+pub struct RepeatedX<A: SDF>(A, f32);
+pub struct RepeatedY<A: SDF>(A, f32);
+pub struct RepeatedZ<A: SDF>(A, f32);
 
 impl<A: SDF> SDF for Colored<A> {
     fn sdf_distance(&self, pos: &Vec3) -> f32 {
@@ -133,6 +150,75 @@ impl<A: SDF, B: SDF> SDF for SmoothIntersection<A, B> {
         let m = smax_blend(self.0.sdf_distance(pos), self.1.sdf_distance(pos), self.2);
         ca * m + cb * (1. - m)
     }
+}
+
+impl<A: SDF> SDF for RepeatedX<A> {
+    fn sdf_distance(&self, pos: &Vec3) -> f32 {
+        let (a, b) = repeat_offsets(pos.x, self.1);
+        let da = self.0.sdf_distance(&(pos - vec3(a, 0., 0.)));
+        let db = self.0.sdf_distance(&(pos - vec3(b, 0., 0.)));
+        da.min(db)
+    }
+
+    fn sdf_color(&self, pos: &Vec3) -> Vec3 {
+        let (a, b) = repeat_offsets(pos.x, self.1);
+        let pa = pos - vec3(a, 0., 0.);
+        let pb = pos - vec3(b, 0., 0.);
+        if self.0.sdf_distance(&pa) < self.0.sdf_distance(&pb) {
+            self.0.sdf_color(&pa)
+        } else {
+            self.0.sdf_color(&pb)
+        }
+    }
+}
+
+impl<A: SDF> SDF for RepeatedY<A> {
+    fn sdf_distance(&self, pos: &Vec3) -> f32 {
+        let (a, b) = repeat_offsets(pos.y, self.1);
+        let da = self.0.sdf_distance(&(pos - vec3(0., a, 0.)));
+        let db = self.0.sdf_distance(&(pos - vec3(0., b, 0.)));
+        da.min(db)
+    }
+
+    fn sdf_color(&self, pos: &Vec3) -> Vec3 {
+        let (a, b) = repeat_offsets(pos.y, self.1);
+        let pa = pos - vec3(0., a, 0.);
+        let pb = pos - vec3(0., b, 0.);
+        if self.0.sdf_distance(&pa) < self.0.sdf_distance(&pb) {
+            self.0.sdf_color(&pa)
+        } else {
+            self.0.sdf_color(&pb)
+        }
+    }
+}
+
+impl<A: SDF> SDF for RepeatedZ<A> {
+    fn sdf_distance(&self, pos: &Vec3) -> f32 {
+        let (a, b) = repeat_offsets(pos.z, self.1);
+        let da = self.0.sdf_distance(&(pos - vec3(0., 0., a)));
+        let db = self.0.sdf_distance(&(pos - vec3(0., 0., b)));
+        da.min(db)
+    }
+
+    fn sdf_color(&self, pos: &Vec3) -> Vec3 {
+        let (a, b) = repeat_offsets(pos.z, self.1);
+        let pa = pos - vec3(0., 0., a);
+        let pb = pos - vec3(0., 0., b);
+        if self.0.sdf_distance(&pa) < self.0.sdf_distance(&pb) {
+            self.0.sdf_color(&pa)
+        } else {
+            self.0.sdf_color(&pb)
+        }
+    }
+}
+
+/// Offsets of the cell containing `p` and its nearest neighbour along one axis,
+/// for repetition with spacing `s`. Checking both avoids artifacts when the
+/// shape extends past its cell boundary.
+fn repeat_offsets(p: f32, s: f32) -> (f32, f32) {
+    let id = (p / s).round();
+    let o = 1f32.copysign(p - s * id);
+    (s * id, s * (id + o))
 }
 
 fn smax(a: f32, b: f32, k: f32) -> f32 {
