@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "cargo-gpu": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "rust-overlay": "rust-overlay"
+      },
+      "locked": {
+        "path": "./nix/cargo-gpu",
+        "type": "path"
+      },
+      "original": {
+        "path": "./nix/cargo-gpu",
+        "type": "path"
+      },
+      "parent": []
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795370043,
@@ -18,13 +35,14 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs",
-        "rust-overlay": "rust-overlay"
+        "cargo-gpu": "cargo-gpu",
+        "nixpkgs": "nixpkgs"
       }
     },
     "rust-overlay": {
       "inputs": {
         "nixpkgs": [
+          "cargo-gpu",
           "nixpkgs"
         ]
       },
