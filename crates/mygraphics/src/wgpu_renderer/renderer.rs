@@ -26,6 +26,7 @@ impl MyRenderer {
     pub fn new(device: Device, queue: Queue, out_format: TextureFormat) -> anyhow::Result<Self> {
         let global_bind_group_layout = GlobalBindGroupLayout::new(&device);
         let pipeline = MyRenderPipeline::new(&device, &global_bind_group_layout, out_format)?;
+
         Ok(Self {
             global_bind_group_layout,
             pipeline,

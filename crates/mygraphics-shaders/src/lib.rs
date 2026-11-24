@@ -59,6 +59,17 @@ pub fn main_fs(
     *output = Vec4::from((color, 1.));
 }
 
+fn world_sdf(time: f32) -> impl SDF {
+    let ground = Plane::new(vec3(0., -1., 0.), vec3(0., 1., 0.)).color(vec3(0., 1., 0.));
+    let sphere = Sphere::new(vec3(time.cos(), time.sin(), 4.), 1.).color(vec3(1., 0., 0.));
+    let b = Box::new(vec3(2., 0., 3.5), vec3(0.5, 1., 0.5)).color(vec3(0., 0., 1.));
+
+    sphere
+        .smooth_union(b, 0.2)
+        .repeat_z(4.)
+        .smooth_union(ground, 0.2)
+}
+
 fn raymarch(ray: &Ray, sdf: &impl SDF) -> f32 {
     let mut t = 0.;
 
@@ -120,16 +131,6 @@ fn voxel_at(ray: &Ray, t: f32, step: Vec3) -> (Vec3, Vec3) {
     let pos = (ray.at(t) / VOXEL_SIZE).floor() * VOXEL_SIZE;
     let tmax = (pos - ray.pos() + step.max(Vec3::ZERO)) / ray.dir();
     (pos, tmax)
-}
-
-fn world_sdf(time: f32) -> impl SDF {
-    let ground = Plane::new(vec3(0., -1., 0.), vec3(0., 1., 0.)).color(vec3(0., 1., 0.));
-    let sphere = Sphere::new(vec3(time.cos(), time.sin(), 4.), 1.).color(vec3(1., 0., 0.));
-    let b = Box::new(vec3(2., 0., 3.5), vec3(0.5, 1., 0.5)).color(vec3(0., 0., 1.));
-
-    ground
-        .smooth_union(b, 0.2)
-        .smooth_union(sphere.repeat_x(4.), 0.2)
 }
 
 fn background_color(dir: &Vec3) -> Vec3 {

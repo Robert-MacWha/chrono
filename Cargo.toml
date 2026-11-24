@@ -14,25 +14,18 @@ repository = ""
 [workspace.lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_arch, values("spirv"))'] }
 
-
-
 [workspace.dependencies]
-# API
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "vulkan-portability", "spirv", "wgsl"] }
 pollster = "1.0.1"
-
-# rust-gpu
-# While `cargo-gpu` is backwards compatible with older rust-gpu versions, easiest is to just match the versions exactly.
 cargo-gpu-install = { version = "0.11.0" }
 spirv-std = { version = "0.11.0" }
-
-# math libraries
 glam = { version = "0.34", default-features = false, features = ["bytemuck"] }
 bytemuck = { version = "1.24.0", features = ["derive"] }
-
-# other
 raw-window-handle = "0.6.2"
 winit = "0.30.0"
 env_logger = "0.11.8"
 anyhow = "1.0.98"
-
+egui = "0.37"
+egui-winit = "0.37"
+egui-wgpu = "0.37"
+mygraphics-shaders = { path = "crates/mygraphics-shaders" }
