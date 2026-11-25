@@ -1,16 +1,15 @@
 use anyhow::Context;
 use std::sync::Arc;
 use wgpu::{
-    Adapter, CurrentSurfaceTexture, Device, Instance, Queue, Surface, TextureFormat, TextureView,
+    Adapter, CurrentSurfaceTexture, Device, Instance, Surface, SurfaceTexture, TextureFormat,
 };
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
-pub struct MySwapchainManager<'a> {
+pub struct SwapchainManager<'a> {
     instance: Instance,
     adapter: Adapter,
     device: Device,
-    queue: Queue,
     window: Arc<Window>,
     surface: Surface<'a>,
     format: TextureFormat,
@@ -24,12 +23,11 @@ pub struct ActiveConfiguration {
     size: PhysicalSize<u32>,
 }
 
-impl<'a> MySwapchainManager<'a> {
+impl<'a> SwapchainManager<'a> {
     pub fn new(
         instance: Instance,
         adapter: Adapter,
         device: Device,
-        queue: Queue,
         window: Arc<Window>,
         surface: Surface<'a>,
     ) -> Self {
@@ -38,7 +36,6 @@ impl<'a> MySwapchainManager<'a> {
             instance,
             adapter,
             device,
-            queue,
             window,
             surface,
             format: caps.formats[0],
@@ -56,10 +53,8 @@ impl<'a> MySwapchainManager<'a> {
         self.format
     }
 
-    pub fn render(
-        &mut self,
-        f: impl FnOnce(TextureView) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
+    /// Returns the next image to draw to, or `None` if this frame should be skipped.
+    pub fn acquire(&mut self) -> anyhow::Result<Option<SurfaceTexture>> {
         let size = self.window.inner_size();
         if let Some(active) = &self.active {
             if active.size != size {
@@ -75,17 +70,7 @@ impl<'a> MySwapchainManager<'a> {
         }
 
         match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(surface_texture) => {
-                let output_view =
-                    surface_texture
-                        .texture
-                        .create_view(&wgpu::TextureViewDescriptor {
-                            format: Some(self.format),
-                            ..wgpu::TextureViewDescriptor::default()
-                        });
-                f(output_view)?;
-                self.queue.present(surface_texture);
-            }
+            CurrentSurfaceTexture::Success(surface_texture) => return Ok(Some(surface_texture)),
             CurrentSurfaceTexture::Occluded | CurrentSurfaceTexture::Timeout => (),
             CurrentSurfaceTexture::Suboptimal(_) | CurrentSurfaceTexture::Outdated => {
                 self.should_recreate();
@@ -98,7 +83,7 @@ impl<'a> MySwapchainManager<'a> {
                 self.should_recreate();
             }
         };
-        Ok(())
+        Ok(None)
     }
 
     fn configure_surface(&mut self, size: PhysicalSize<u32>) -> anyhow::Result<()> {

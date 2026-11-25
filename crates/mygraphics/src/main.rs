@@ -1,3 +1,5 @@
+mod app;
+
 pub fn main() -> anyhow::Result<()> {
-    mygraphics::wgpu_renderer::main()
+    mygraphics::engine::run::<app::Raymarcher>()
 }
