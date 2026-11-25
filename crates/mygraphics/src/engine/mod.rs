@@ -23,14 +23,6 @@ mod swapchain;
 mod timer;
 mod ui;
 
-/// Opens a window and drives `G` until it closes.
-pub fn run<G: Game>() -> Result<()> {
-    env_logger::init();
-    let event_loop = EventLoop::new()?;
-    event_loop.run_app(&mut Engine::<G>(None))?;
-    Ok(())
-}
-
 struct Engine<G: Game>(Option<Running<G>>);
 
 struct Running<G: Game> {
@@ -98,4 +90,12 @@ impl<G: Game> Running<G> {
         state.end_frame(surface_texture, frame);
         Ok(())
     }
+}
+
+/// Opens a window and drives `G` until it closes.
+pub fn run<G: Game>() -> Result<()> {
+    env_logger::init();
+    let event_loop = EventLoop::new()?;
+    event_loop.run_app(&mut Engine::<G>(None))?;
+    Ok(())
 }

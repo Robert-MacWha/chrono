@@ -1,6 +1,6 @@
 use wgpu::{
-    Color, CommandEncoder, LoadOp, Operations, RenderPass,
-    RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureView,
+    Color, CommandEncoder, LoadOp, Operations, RenderPass, RenderPassColorAttachment,
+    RenderPassDescriptor, StoreOp, TextureView,
 };
 
 /// A swapchain image being drawn to.

@@ -5,11 +5,7 @@ use wgpu::{CommandEncoderDescriptor, SurfaceTexture, TextureViewDescriptor};
 use winit::{dpi::LogicalSize, event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 use crate::engine::{
-    frame::Frame,
-    game_state::GameState,
-    swapchain::SwapchainManager,
-    timer::Timer,
-    ui::Ui,
+    frame::Frame, game_state::GameState, swapchain::SwapchainManager, timer::Timer, ui::Ui,
 };
 
 /// Engine-owned state. `game` is the part exposed to the application.
@@ -55,13 +51,8 @@ impl State {
             .await
             .context("Failed to create device")?;
 
-        let swapchain = SwapchainManager::new(
-            instance,
-            adapter,
-            device.clone(),
-            window.clone(),
-            surface,
-        );
+        let swapchain =
+            SwapchainManager::new(instance, adapter, device.clone(), window.clone(), surface);
         let ui = Ui::new(&window, &device, swapchain.format());
 
         Ok(Self {
@@ -89,19 +80,18 @@ impl State {
         self.game.timer.tick();
     }
 
-    /// Acquires the next swapchain image. Returns `None` when there is nothing
-    /// to draw to this frame (eg the window is occluded or being recreated).
+    /// Acquires the next swapchain image.
+    ///
+    /// Returns `None` when there is nothing to draw to this frame.
     pub fn begin_frame(&mut self) -> Result<Option<(SurfaceTexture, Frame)>> {
         let Some(surface_texture) = self.swapchain.acquire()? else {
             return Ok(None);
         };
 
-        let view = surface_texture
-            .texture
-            .create_view(&TextureViewDescriptor {
-                format: Some(self.game.surface_format),
-                ..Default::default()
-            });
+        let view = surface_texture.texture.create_view(&TextureViewDescriptor {
+            format: Some(self.game.surface_format),
+            ..Default::default()
+        });
         let encoder = self
             .game
             .device
@@ -112,8 +102,7 @@ impl State {
         Ok(Some((surface_texture, Frame { view, encoder })))
     }
 
-    /// Runs the egui UI built by `f` and draws it on top of the frame's
-    /// current contents.
+    /// Runs and draws the egui UI built by `f`.
     pub fn draw_ui(&mut self, frame: &mut Frame, mut f: impl FnMut(&GameState, &egui::Context)) {
         self.ui
             .draw(&self.window, &self.game, frame, |ctx| f(&self.game, ctx));
