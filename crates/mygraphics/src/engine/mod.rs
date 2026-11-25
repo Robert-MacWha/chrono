@@ -11,6 +11,7 @@ use winit::{
 pub use frame::Frame;
 pub use game::Game;
 pub use game_state::GameState;
+pub use input_manager::InputManager;
 pub use timer::Timer;
 
 use state::State;
@@ -18,6 +19,7 @@ use state::State;
 mod frame;
 mod game;
 mod game_state;
+mod input_manager;
 mod state;
 mod swapchain;
 mod timer;

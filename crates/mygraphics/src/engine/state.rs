@@ -5,7 +5,8 @@ use wgpu::{CommandEncoderDescriptor, SurfaceTexture, TextureViewDescriptor};
 use winit::{dpi::LogicalSize, event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 use crate::engine::{
-    frame::Frame, game_state::GameState, swapchain::SwapchainManager, timer::Timer, ui::Ui,
+    InputManager, frame::Frame, game_state::GameState, swapchain::SwapchainManager, timer::Timer,
+    ui::Ui,
 };
 
 /// Engine-owned state. `game` is the part exposed to the application.
@@ -61,6 +62,7 @@ impl State {
                 queue,
                 surface_format: swapchain.format(),
                 timer: Timer::new(),
+                input_manager: InputManager::new(),
             },
             window,
             swapchain,
@@ -70,6 +72,7 @@ impl State {
 
     pub fn on_window_event(&mut self, event: &WindowEvent) {
         self.ui.on_window_event(&self.window, event);
+        self.game.input_manager.on_window_event(event);
     }
 
     pub fn resized(&mut self) {

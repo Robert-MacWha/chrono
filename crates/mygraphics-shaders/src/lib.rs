@@ -65,7 +65,7 @@ pub fn main_fs(
 }
 
 fn world_hit(time: f32) -> impl Fn(Vec3) -> Hit {
-    move |p| sd_menger(p, 5)
+    move |p| sd_menger(p, 10)
 }
 
 fn raymarch(ray: &Ray, sdf: &impl Fn(Vec3) -> Hit) -> Option<(Hit, usize)> {
