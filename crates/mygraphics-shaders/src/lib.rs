@@ -1,25 +1,26 @@
 #![no_std]
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, UVec3, UVec4, Vec2, Vec3, Vec4, uvec3, vec2, vec3};
+use glam::{IVec3, UVec3, Vec3, Vec4, vec2, vec3};
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
-use spirv_std::{Image, num_traits::Pow, spirv};
+use spirv_std::{Image, spirv};
 
 use crate::{
     camera::Camera,
+    grid::Grid,
     hit::Hit,
     ray::Ray,
     sdf::{sd_plane, sd_sphere},
 };
 
 pub mod camera;
+mod grid;
 pub mod hit;
 pub mod ray;
 pub mod sdf;
 
 const STEPS: usize = 256;
-const MAX_DISTANCE: f32 = 1024.;
 const EPSILON: f32 = 1e-4;
 const VOXEL_SIZE: f32 = 0.1;
 const HALF_DIAG: f32 = 0.866025404; // sqrt(3) / 2 * VOXEL_SIZE
@@ -28,10 +29,10 @@ const HALF_DIAG: f32 = 0.866025404; // sqrt(3) / 2 * VOXEL_SIZE
 #[repr(C)]
 pub struct ShaderConstants {
     pub camera: Camera,
+    pub time: f32,
+    pub sdf_size: u32,
     pub surface_width: u32,
     pub surface_height: u32,
-    pub time: f32,
-    pub _pad0: f32,
 }
 
 #[allow(unused)]
@@ -48,11 +49,16 @@ pub fn prepare_sdf(
     #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
     #[spirv(descriptor_set = 0, binding = 1)] sdf: &SdfImage,
 ) {
-    // TODO: Center me on zero-zero
-    let p = (id.as_vec3() + 0.5) * VOXEL_SIZE;
+    let grid = constants.grid();
+
+    // Translate position into voxel space
+    let p = grid.to_world(id.as_vec3() + 0.5);
     let sdf_fn = world_sdf(constants.time);
     let mut hit = sdf_fn(p);
+
+    // Translate distance into voxel space
     hit.d /= VOXEL_SIZE;
+
     unsafe { sdf.write(id, hit.packed()) };
 }
 
@@ -63,6 +69,8 @@ pub fn render(
     #[spirv(descriptor_set = 0, binding = 1)] sdf: &SdfImage,
     #[spirv(descriptor_set = 0, binding = 2)] output: &Image!(2D, format = rgba8, sampled = false),
 ) {
+    let grid = constants.grid();
+
     let px = id.truncate().as_vec2() + 0.5;
     let w = constants.surface_width as f32;
     let h = constants.surface_height as f32;
@@ -70,14 +78,20 @@ pub fn render(
 
     let ray = constants.camera.view_ray(uv);
 
-    let t = voxel_raymarch(&ray, sdf, Vec3::ZERO, 128.);
-    let color = match t {
-        Some((hit, info)) => {
-            hit.color
-            // Vec3::splat(info.steps as f32 / STEPS as f32)
-        }
-        None => background_color(&ray.dir()),
-    };
+    const SAMPLES: u32 = 1;
+    let mut color = Vec3::ZERO;
+    for _ in 0..SAMPLES {
+        let t = voxel_raymarch(&ray, sdf, &grid);
+        let sample_color = match t {
+            Some((hit, info)) => {
+                hit.color
+                // Vec3::splat(info.steps as f32 / STEPS as f32)
+            }
+            None => background_color(&ray.dir()),
+        };
+
+        color += sample_color / SAMPLES as f32;
+    }
 
     let color = Vec4::from((color, 1.));
     unsafe { output.write(id.truncate(), color) };
@@ -91,18 +105,14 @@ fn world_sdf(time: f32) -> impl Fn(Vec3) -> Hit {
     }
 }
 
-fn voxel_raymarch(
-    ray: &Ray,
-    sdf: &SdfImage,
-    sdf_pos: Vec3,
-    sdf_size: f32,
-) -> Option<(Hit, HitInfo)> {
-    let o = ray.pos() / VOXEL_SIZE;
+fn voxel_raymarch(ray: &Ray, sdf: &SdfImage, grid: &Grid) -> Option<(Hit, HitInfo)> {
+    // Translate ray to voxel space
+    let o = grid.to_grid(ray.pos());
     let dir = ray.dir();
     let step = Vec3::ONE.copysign(dir);
     let delta = dir.recip().abs();
 
-    let Some((t_enter, t_exit)) = ray_box(o, dir, sdf_pos, sdf_pos + sdf_size) else {
+    let Some((t_enter, t_exit)) = ray_box(o, dir, Vec3::ZERO, Vec3::splat(grid.size)) else {
         return None;
     };
 
@@ -113,7 +123,7 @@ fn voxel_raymarch(
             break;
         }
 
-        if idx.max_element() as f32 >= sdf_size {
+        if idx.max_element() as f32 >= grid.size {
             break;
         }
 
@@ -151,7 +161,7 @@ fn voxel_raymarch(
     return None;
 }
 
-/// Returns (t_enter, t_exit) or None if the ray misses the box.
+/// Returns (t_enter, t_exit) or None if the ray misses the box
 fn ray_box(o: Vec3, dir: Vec3, box_min: Vec3, box_max: Vec3) -> Option<(f32, f32)> {
     let inv = dir.recip();
     let t0 = (box_min - o) * inv;
@@ -182,3 +192,13 @@ fn background_color(dir: &Vec3) -> Vec3 {
 }
 
 const _: () = assert!(core::mem::size_of::<ShaderConstants>() % 16 == 0);
+
+impl ShaderConstants {
+    pub fn grid(&self) -> Grid {
+        Grid::new(
+            -Vec3::splat(self.sdf_size as f32) * VOXEL_SIZE / 2.,
+            VOXEL_SIZE,
+            self.sdf_size as f32,
+        )
+    }
+}

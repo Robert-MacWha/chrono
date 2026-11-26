@@ -1,5 +1,5 @@
 use anyhow::Result;
-use glam::{uvec3, vec3};
+use glam::vec3;
 use mygraphics::{
     components::Camera,
     engine::{Frame, Game, GameState, Timer},
@@ -18,7 +18,8 @@ pub struct Raymarcher {
 
 const SPEED: f32 = 0.8;
 const ROTATION_SPEED: f32 = 3.;
-const FOV: f32 = 90f32.to_radians();
+const FOV: f32 = 70f32.to_radians();
+const SDF_SIZE: u32 = 128;
 
 impl Game for Raymarcher {
     fn new(state: &mut GameState) -> Result<Self> {
@@ -30,7 +31,7 @@ impl Game for Raymarcher {
         Ok(Self {
             pipeline: RaymarchComputePipeline::new(
                 &state.device,
-                uvec3(128, 128, 128),
+                SDF_SIZE,
                 state.surface_format,
                 state.surface_size,
             )?,
@@ -54,7 +55,7 @@ impl Game for Raymarcher {
             time: state.timer.elapsed(),
             surface_width: state.surface_size.width,
             surface_height: state.surface_size.height,
-            _pad0: 0.,
+            sdf_size: SDF_SIZE,
         };
         self.pipeline.update(&state.queue, &constants);
 

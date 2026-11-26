@@ -33,7 +33,7 @@ pub struct RaymarchComputePipeline {
 impl RaymarchComputePipeline {
     pub fn new(
         device: &Device,
-        sdf_size: UVec3,
+        sdf_size: u32,
         out_format: TextureFormat,
         out_size: PhysicalSize<u32>,
     ) -> Result<Self> {
@@ -109,9 +109,9 @@ impl RaymarchComputePipeline {
         let sdf_texture = device.create_texture(&TextureDescriptor {
             label: None,
             size: Extent3d {
-                width: sdf_size.x,
-                height: sdf_size.y,
-                depth_or_array_layers: sdf_size.z,
+                width: sdf_size,
+                height: sdf_size,
+                depth_or_array_layers: sdf_size,
             },
             mip_level_count: 1,
             sample_count: 1,
