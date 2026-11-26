@@ -35,7 +35,8 @@ impl State {
         let adapter =
             wgpu::util::initialize_adapter_from_env_or_default(&instance, Some(&surface)).await?;
 
-        let required_features = wgpu::Features::IMMEDIATES;
+        let required_features =
+            wgpu::Features::IMMEDIATES | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         let required_limits = wgpu::Limits {
             max_immediate_size: 128,
             ..Default::default()
@@ -61,6 +62,7 @@ impl State {
                 device,
                 queue,
                 surface_format: swapchain.format(),
+                surface_size: window.inner_size(),
                 timer: Timer::new(),
                 input_manager: InputManager::new(),
             },

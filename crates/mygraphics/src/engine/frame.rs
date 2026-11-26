@@ -1,6 +1,6 @@
 use wgpu::{
-    Color, CommandEncoder, LoadOp, Operations, RenderPass, RenderPassColorAttachment,
-    RenderPassDescriptor, StoreOp, TextureView,
+    Color, CommandEncoder, ComputePass, ComputePassDescriptor, LoadOp, Operations, RenderPass,
+    RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureView,
 };
 
 /// A swapchain image being drawn to.
@@ -29,6 +29,14 @@ impl Frame {
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
+        })
+    }
+
+    /// Begins a compute pass
+    pub fn compute_pass(&mut self, label: &str) -> ComputePass<'_> {
+        self.encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
         })
     }
 }

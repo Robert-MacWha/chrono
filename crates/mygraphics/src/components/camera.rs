@@ -9,16 +9,18 @@ pub struct Camera {
     pub speed: f32,
     pub rotation_speed: f32,
     pub fov: f32,
+    pub aspect_ratio: f32,
     pub pos: Vec3,
     pub dir: Vec3,
 }
 
 impl Camera {
-    pub fn new(speed: f32, rotation_speed: f32, fov: f32) -> Self {
+    pub fn new(speed: f32, rotation_speed: f32, fov: f32, aspect_ratio: f32) -> Self {
         Camera {
             speed,
             rotation_speed,
             fov,
+            aspect_ratio,
             pos: Vec3::ZERO,
             dir: Vec3::Z,
         }
@@ -67,7 +69,7 @@ impl Camera {
         }
     }
 
-    pub fn as_shader_camera(&self, aspect_ratio: f32) -> ShaderCamera {
-        ShaderCamera::new(self.pos, self.dir, self.fov, aspect_ratio)
+    pub fn as_shader_camera(&self) -> ShaderCamera {
+        ShaderCamera::new(self.pos, self.dir, self.fov, self.aspect_ratio)
     }
 }
