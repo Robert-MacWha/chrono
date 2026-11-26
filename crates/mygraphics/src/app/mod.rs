@@ -10,7 +10,6 @@ use winit::{dpi::PhysicalSize, event::WindowEvent};
 use crate::app::compute_pipeline::RaymarchComputePipeline;
 
 mod compute_pipeline;
-mod raymarch_pipeline;
 
 pub struct Raymarcher {
     pipeline: RaymarchComputePipeline,
