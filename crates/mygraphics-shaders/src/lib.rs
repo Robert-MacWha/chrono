@@ -1,7 +1,7 @@
 #![no_std]
 
 use bytemuck::{Pod, Zeroable};
-use glam::{UVec3, UVec4, Vec2, Vec3, Vec4, uvec3, vec2, vec3};
+use glam::{IVec3, UVec3, UVec4, Vec2, Vec3, Vec4, uvec3, vec2, vec3};
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
 use spirv_std::{Image, num_traits::Pow, spirv};
@@ -20,10 +20,9 @@ pub mod sdf;
 
 const STEPS: usize = 256;
 const MAX_DISTANCE: f32 = 1024.;
-const EPSILON: f32 = 0.001;
-const VOXEL_SIZE: f32 = 0.05;
-const LOD_DIST: f32 = 10.;
-const DIAG: f32 = 1.73205080757 * VOXEL_SIZE; // sqrt(3) * VOXEL_SIZE
+const EPSILON: f32 = 1e-4;
+const VOXEL_SIZE: f32 = 0.1;
+const HALF_DIAG: f32 = 0.866025404; // sqrt(3) / 2 * VOXEL_SIZE
 
 #[derive(Copy, Clone, Pod, Zeroable)]
 #[repr(C)]
@@ -39,7 +38,6 @@ pub struct ShaderConstants {
 pub struct HitInfo {
     steps: usize,
     dist: f32,
-    k: f32,
 }
 
 type SdfImage = Image!(3D, format = r32ui, sampled = false);
@@ -51,9 +49,10 @@ pub fn prepare_sdf(
     #[spirv(descriptor_set = 0, binding = 1)] sdf: &SdfImage,
 ) {
     // TODO: Center me on zero-zero
-    let p = id.as_vec3() * VOXEL_SIZE;
+    let p = (id.as_vec3() + 0.5) * VOXEL_SIZE;
     let sdf_fn = world_sdf(constants.time);
-    let hit = sdf_fn(p);
+    let mut hit = sdf_fn(p);
+    hit.d /= VOXEL_SIZE;
     unsafe { sdf.write(id, hit.packed()) };
 }
 
@@ -64,106 +63,87 @@ pub fn render(
     #[spirv(descriptor_set = 0, binding = 1)] sdf: &SdfImage,
     #[spirv(descriptor_set = 0, binding = 2)] output: &Image!(2D, format = rgba8, sampled = false),
 ) {
-    let uv = id.as_vec3().truncate()
-        / vec2(
-            constants.surface_width as f32,
-            constants.surface_height as f32,
-        );
+    let px = id.truncate().as_vec2() + 0.5;
+    let w = constants.surface_width as f32;
+    let h = constants.surface_height as f32;
+    let uv = vec2(px.x / w, 1. - px.y / h);
+
     let ray = constants.camera.view_ray(uv);
 
-    // let texel = sdf.read(uvec3(id.x, id.y, 1));
-    // let hit = Hit::unpack(texel);
-    // let d = hit.d / 8.;
-    // let color = hit.color;
-    let color = Vec4::from((ray.dir(), 1.));
+    let t = voxel_raymarch(&ray, sdf, Vec3::ZERO, 128.);
+    let color = match t {
+        Some((hit, info)) => {
+            hit.color
+            // Vec3::splat(info.steps as f32 / STEPS as f32)
+        }
+        None => background_color(&ray.dir()),
+    };
+
+    let color = Vec4::from((color, 1.));
     unsafe { output.write(id.truncate(), color) };
 }
 
-// #[spirv(fragment)]
-// pub fn main_fs(
-//     #[spirv(descriptor_set = 0, binding = 0, storage_buffer)] constants: &ShaderConstants,
-//     vtx_uv: Vec2,
-//     output: &mut Vec4,
-// ) {
-//     let ray = constants.camera.view_ray(vtx_uv);
-//     let sdf = world_sdf(constants.time);
-//     let t = voxel_raymarch(&ray, &sdf);
-
-//     let color = match t {
-//         Some((hit, info)) => {
-//             hit.color
-//             // Vec3::splat(info.steps as f32 / STEPS as f32)
-//             // Vec3::splat(info.k / 32.)
-//             // vec3(info.k / 16., info.steps as f32 / STEPS as f32, 0.)
-//         }
-//         None => background_color(&ray.dir()),
-//     };
-//     *output = Vec4::from((color, 1.));
-// }
-
 fn world_sdf(time: f32) -> impl Fn(Vec3) -> Hit {
     move |p| {
-        let ground = sd_plane(p, Vec3::Y).color(vec3(0., 1., 0.));
+        let ground = sd_plane(p - vec3(0., 0.1, 0.), Vec3::Y).color(vec3(0., 1., 0.));
         let ball = sd_sphere(p - vec3(time.sin(), 1., 2.), 1.).color(vec3(0., 0., 1.));
         ground.smooth_union(ball, 0.1)
     }
 }
 
-fn voxel_raymarch(ray: &Ray, sdf: &SdfImage) -> Option<(Hit, HitInfo)> {
-    let (mut center_offset, mut step, mut delta) = fun_name(ray, VOXEL_SIZE);
+fn voxel_raymarch(
+    ray: &Ray,
+    sdf: &SdfImage,
+    sdf_pos: Vec3,
+    sdf_size: f32,
+) -> Option<(Hit, HitInfo)> {
+    let o = ray.pos() / VOXEL_SIZE;
+    let dir = ray.dir();
+    let step = Vec3::ONE.copysign(dir);
+    let delta = dir.recip().abs();
 
-    let (mut pos, mut tmax) = voxel_at(ray, 0., VOXEL_SIZE, step);
-    let mut t = 0.;
-    let mut k = 1.;
+    let Some((t_enter, t_exit)) = ray_box(o, dir, sdf_pos, sdf_pos + sdf_size) else {
+        return None;
+    };
 
+    let mut t = t_enter + EPSILON;
+    let (mut idx, mut tmax) = seed(o, dir, step, t);
     for i in 0..STEPS {
-        if t > MAX_DISTANCE {
+        if t >= t_exit - EPSILON {
             break;
         }
 
-        // let new_k = 2f32.pow(f32::max(t / LOD_DIST, 1.).log2().floor());
-        // if new_k != k {
-        //     k = new_k;
-
-        //     (center_offset, step, delta) = fun_name(ray, VOXEL_SIZE * k);
-        //     (pos, tmax) = voxel_at(ray, t + EPSILON, VOXEL_SIZE * k, step);
-        // }
+        if idx.max_element() as f32 >= sdf_size {
+            break;
+        }
 
         // Check for hit at current pos
-        // let res = sdf(pos + center_offset);
-        let res = Hit::unpack(sdf.read())
-        if res.d < EPSILON {
+        let res = Hit::unpack(sdf.read(idx.as_uvec3()));
+        if res.d == 0. {
             let _ = t;
-            return Some((
-                res,
-                HitInfo {
-                    steps: i,
-                    dist: t,
-                    k,
-                },
-            ));
+            return Some((res, HitInfo { steps: i, dist: t }));
         }
 
         // Skip voxels known to be empty
-        let skip = res.d - EPSILON - DIAG;
-        if skip > VOXEL_SIZE * k {
-            t = tmax.min_element() + skip;
-            (pos, tmax) = voxel_at(ray, t, VOXEL_SIZE, step);
+        let safe = res.d - HALF_DIAG;
+        if t + safe > tmax.min_element() {
+            t += safe;
+            (idx, tmax) = seed(o, dir, step, t);
             continue;
         }
 
-        // DDA: Step to next axis where tmax is smallest
+        // Normal DDA step
         if tmax.x < tmax.y && tmax.x < tmax.z {
             t = tmax.x;
-            pos.x += step.x;
+            idx.x += step.x as i32;
             tmax.x += delta.x;
         } else if tmax.y < tmax.z {
             t = tmax.y;
-            pos.y += step.y;
+            idx.y += step.y as i32;
             tmax.y += delta.y;
         } else {
             t = tmax.z;
-            pos.z += step.z;
+            idx.z += step.z as i32;
             tmax.z += delta.z;
         }
     }
@@ -171,21 +151,29 @@ fn voxel_raymarch(ray: &Ray, sdf: &SdfImage) -> Option<(Hit, HitInfo)> {
     return None;
 }
 
-fn fun_name(ray: &Ray, voxel_size: f32) -> (Vec3, Vec3, Vec3) {
-    let center_offset = Vec3::splat(voxel_size) / 2.;
-    let step = Vec3::splat(voxel_size).copysign(ray.dir());
-    let delta = voxel_size / ray.dir().abs();
+/// Returns (t_enter, t_exit) or None if the ray misses the box.
+fn ray_box(o: Vec3, dir: Vec3, box_min: Vec3, box_max: Vec3) -> Option<(f32, f32)> {
+    let inv = dir.recip();
+    let t0 = (box_min - o) * inv;
+    let t1 = (box_max - o) * inv;
 
-    (center_offset, step, delta)
+    let t_near = t0.min(t1);
+    let t_far = t0.max(t1);
+
+    let t_enter = t_near.max_element().max(0.);
+    let t_exit = t_far.min_element();
+
+    if t_enter > t_exit {
+        return None;
+    }
+    Some((t_enter, t_exit))
 }
 
-fn voxel_at(ray: &Ray, t: f32, voxel_size: f32, step: Vec3) -> (Vec3, Vec3) {
-    let pos = (ray.at(t) / voxel_size).floor() * voxel_size;
-    (pos, voxel_tmax(ray, pos, step))
-}
-
-fn voxel_tmax(ray: &Ray, pos: Vec3, step: Vec3) -> Vec3 {
-    (pos - ray.pos() + step.max(Vec3::ZERO)) / ray.dir()
+fn seed(o: Vec3, dir: Vec3, step: Vec3, t: f32) -> (IVec3, Vec3) {
+    let idx = (o + dir * t).floor();
+    let next_boundary = idx + step.max(Vec3::ZERO);
+    let tmax = (next_boundary - o) / dir;
+    (idx.as_ivec3(), tmax)
 }
 
 fn background_color(dir: &Vec3) -> Vec3 {
