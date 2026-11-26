@@ -10,7 +10,7 @@ use crate::{
     camera::Camera,
     hit::Hit,
     ray::Ray,
-    sdf::{sd_box, sd_cross, sd_menger},
+    sdf::{sd_box, sd_cross, sd_menger, sd_plane, sd_sphere},
 };
 
 pub mod camera;
@@ -50,9 +50,8 @@ pub fn main_fs(
     output: &mut Vec4,
 ) {
     let ray = constants.camera.view_ray(vtx_uv);
-    let sdf = world_hit(constants.time);
-    // let t = voxel_raymarch(&ray, &sdf);
-    let t = raymarch(&ray, &sdf);
+    let sdf = world_sdf(constants.time);
+    let t = voxel_raymarch(&ray, &sdf);
 
     let color = match t {
         Some((hit, steps)) => {
@@ -64,26 +63,12 @@ pub fn main_fs(
     *output = Vec4::from((color, 1.));
 }
 
-fn world_hit(time: f32) -> impl Fn(Vec3) -> Hit {
-    move |p| sd_menger(p, 10)
-}
-
-fn raymarch(ray: &Ray, sdf: &impl Fn(Vec3) -> Hit) -> Option<(Hit, usize)> {
-    let mut t = 0.;
-
-    for i in 0..STEPS {
-        if t > MAX_DISTANCE {
-            break;
-        }
-
-        let res = sdf(ray.at(t));
-        if res.d < EPSILON {
-            return Some((res, i));
-        }
-        t += res.d;
+fn world_sdf(time: f32) -> impl Fn(Vec3) -> Hit {
+    move |p| {
+        let ground = sd_plane(p, Vec3::Y).color(vec3(0., 1., 0.));
+        let ball = sd_sphere(p - vec3(time.sin(), 1., 2.), 1.).color(vec3(0., 0., 1.));
+        ground.union(ball)
     }
-
-    return None;
 }
 
 fn voxel_raymarch(ray: &Ray, sdf: &impl Fn(Vec3) -> Hit) -> Option<(Hit, usize)> {

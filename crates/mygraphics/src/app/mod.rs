@@ -1,13 +1,14 @@
 use anyhow::Result;
-use glam::{Vec3, vec3};
-use mygraphics::engine::{Frame, Game, GameState, Timer};
+use glam::vec3;
+use mygraphics::{
+    components::Camera,
+    engine::{Frame, Game, GameState, Timer},
+};
 use mygraphics_shaders::ShaderConstants;
 use wgpu::Color;
-use winit::keyboard::KeyCode;
 
-use crate::app::{camera::Camera, raymarch_pipeline::RaymarchPipeline};
+use crate::app::raymarch_pipeline::RaymarchPipeline;
 
-mod camera;
 mod raymarch_pipeline;
 
 pub struct Raymarcher {
@@ -17,13 +18,15 @@ pub struct Raymarcher {
 
 const SPEED: f32 = 0.8;
 const ROTATE_SPEED: f32 = 3.;
-const FOV: f32 = 70f32.to_radians();
+const FOV: f32 = 90f32.to_radians();
 
 impl Game for Raymarcher {
     fn new(state: &mut GameState) -> Result<Self> {
+        let mut camera = Camera::new(SPEED, ROTATE_SPEED, FOV);
+        camera.pos = vec3(0., 1., 0.);
         Ok(Self {
             pipeline: RaymarchPipeline::new(&state.device, state.surface_format)?,
-            camera: Camera::new(SPEED, ROTATE_SPEED, FOV),
+            camera,
         })
     }
 

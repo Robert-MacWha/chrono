@@ -1,7 +1,4 @@
 use glam::{Vec2, Vec3, Vec3Swizzles, vec3};
-#[cfg(target_arch = "spirv")]
-use spirv_std::num_traits::Float;
-use spirv_std::num_traits::abs;
 
 use crate::hit::Hit;
 

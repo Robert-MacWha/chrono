@@ -1,15 +1,16 @@
 use glam::Vec3;
-use mygraphics::engine::GameState;
 use mygraphics_shaders::camera::Camera as ShaderCamera;
 use winit::keyboard::KeyCode;
 
+use crate::engine::GameState;
+
 #[derive(Copy, Clone, Default)]
 pub struct Camera {
-    speed: f32,
-    rotation_speed: f32,
-    fov: f32,
-    pos: Vec3,
-    dir: Vec3,
+    pub speed: f32,
+    pub rotation_speed: f32,
+    pub fov: f32,
+    pub pos: Vec3,
+    pub dir: Vec3,
 }
 
 impl Camera {
