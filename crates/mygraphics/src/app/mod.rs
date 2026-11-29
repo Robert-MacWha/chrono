@@ -19,7 +19,6 @@ pub struct Raymarcher {
 const SPEED: f32 = 0.8;
 const ROTATION_SPEED: f32 = 3.;
 const FOV: f32 = 70f32.to_radians();
-const SDF_SIZE: u32 = 256;
 
 impl Game for Raymarcher {
     fn new(state: &mut GameState) -> Result<Self> {
@@ -31,7 +30,6 @@ impl Game for Raymarcher {
         Ok(Self {
             pipeline: RaymarchComputePipeline::new(
                 &state.device,
-                SDF_SIZE,
                 state.surface_format,
                 state.surface_size,
             )?,
@@ -55,7 +53,7 @@ impl Game for Raymarcher {
             time: state.timer.elapsed(),
             surface_width: state.surface_size.width,
             surface_height: state.surface_size.height,
-            sdf_size: SDF_SIZE,
+            _pad0: 0,
         };
         self.pipeline.update(&state.queue, &constants);
 
