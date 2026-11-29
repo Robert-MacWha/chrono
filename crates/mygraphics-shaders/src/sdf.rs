@@ -1,4 +1,4 @@
-use glam::{Vec2, Vec3, Vec3Swizzles, vec3};
+use glam::{Quat, Vec2, Vec3, Vec3Swizzles, vec3};
 
 use crate::hit::Hit;
 
@@ -71,6 +71,11 @@ pub fn sd_menger(p: Vec3, count: usize) -> Hit {
 
 pub fn op_repetition(p: Vec3, s: Vec3) -> Vec3 {
     p - s * (p / s).round()
+}
+
+/// Rotates the shape by `q`. Applies the inverse rotation to the sample point.
+pub fn op_rotation(p: Vec3, q: Quat) -> Vec3 {
+    q.inverse() * p
 }
 
 pub fn smax(a: f32, b: f32, k: f32) -> f32 {
