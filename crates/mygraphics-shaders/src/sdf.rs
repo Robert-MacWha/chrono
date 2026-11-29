@@ -69,6 +69,10 @@ pub fn sd_menger(p: Vec3, count: usize) -> Hit {
     }
 }
 
+pub fn op_repetition(p: Vec3, s: Vec3) -> Vec3 {
+    p - s * (p / s).round()
+}
+
 pub fn smax(a: f32, b: f32, k: f32) -> f32 {
     -smin(-a, -b, k)
 }

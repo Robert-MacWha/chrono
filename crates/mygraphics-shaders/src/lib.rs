@@ -4,14 +4,14 @@ use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, UVec3, Vec3, Vec4, vec2, vec3};
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
-use spirv_std::{Image, spirv};
+use spirv_std::{Image, Sampler, spirv};
 
 use crate::{
     camera::Camera,
     grid::Grid,
     hit::Hit,
     ray::Ray,
-    sdf::{sd_plane, sd_sphere},
+    sdf::{op_repetition, sd_plane, sd_sphere},
 };
 
 pub mod camera;
@@ -20,10 +20,11 @@ pub mod hit;
 pub mod ray;
 pub mod sdf;
 
-const STEPS: usize = 256;
+const STEPS: usize = 512;
 const EPSILON: f32 = 1e-4;
-const VOXEL_SIZE: f32 = 0.1;
-const HALF_DIAG: f32 = 0.866025404; // sqrt(3) / 2 * VOXEL_SIZE
+const VOXEL_SIZE: f32 = 0.4;
+const K: f32 = 2.;
+const HALF_DIAG: f32 = 0.866025404 * VOXEL_SIZE; // sqrt(3) / 2
 
 #[derive(Copy, Clone, Pod, Zeroable)]
 #[repr(C)]
@@ -39,37 +40,47 @@ pub struct ShaderConstants {
 pub struct HitInfo {
     steps: usize,
     dist: f32,
+    pos: Vec3,
 }
 
-type SdfImage = Image!(3D, format = r32ui, sampled = false);
+type BakedDistImage = Image!(3D, format = r16f, sampled = false);
+type BakedColorImage = Image!(3D, format = rgba8, sampled = false);
+type OutputImage = Image!(2D, format = rgba8, sampled = false);
+
+type BakedDistTex = Image!(3D, format = r16f, sampled);
+type BakedColorTex = Image!(3D, format = rgba8, sampled);
 
 #[spirv(compute(threads(4, 4, 4)))]
-pub fn prepare_sdf(
+pub fn bake_sdf(
     #[spirv(global_invocation_id)] id: UVec3,
     #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
-    #[spirv(descriptor_set = 0, binding = 1)] sdf: &SdfImage,
+    #[spirv(descriptor_set = 0, binding = 1)] baked_dist: &BakedDistImage,
+    #[spirv(descriptor_set = 0, binding = 2)] baked_color: &BakedColorImage,
 ) {
-    let grid = constants.grid();
+    let grid = Grid::new(constants.sdf_size as f32, VOXEL_SIZE);
 
     // Translate position into voxel space
     let p = grid.to_world(id.as_vec3() + 0.5);
     let sdf_fn = world_sdf(constants.time);
-    let mut hit = sdf_fn(p);
+    let hit = sdf_fn(p);
 
-    // Translate distance into voxel space
-    hit.d /= VOXEL_SIZE;
-
-    unsafe { sdf.write(id, hit.packed()) };
+    let dist = hit.d;
+    let color = Vec4::from((hit.color, 1.));
+    unsafe { baked_dist.write(id, dist) }
+    unsafe { baked_color.write(id, color) }
 }
 
 #[spirv(compute(threads(8, 8, 1)))]
 pub fn render(
     #[spirv(global_invocation_id)] id: UVec3,
     #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
-    #[spirv(descriptor_set = 0, binding = 1)] sdf: &SdfImage,
-    #[spirv(descriptor_set = 0, binding = 2)] output: &Image!(2D, format = rgba8, sampled = false),
+    #[spirv(descriptor_set = 0, binding = 1)] dist: &BakedDistTex,
+    #[spirv(descriptor_set = 0, binding = 2)] color: &BakedColorTex,
+    #[spirv(descriptor_set = 0, binding = 3)] sampler: &Sampler,
+    #[spirv(descriptor_set = 0, binding = 4)] output: &OutputImage,
 ) {
-    let grid = constants.grid();
+    let grid = Grid::new(constants.sdf_size as f32 * K, VOXEL_SIZE / K);
+    // let grid = Grid::new(constants.sdf_size as f32, VOXEL_SIZE);
 
     let px = id.truncate().as_vec2() + 0.5;
     let w = constants.surface_width as f32;
@@ -78,20 +89,16 @@ pub fn render(
 
     let ray = constants.camera.view_ray(uv);
 
-    const SAMPLES: u32 = 1;
-    let mut color = Vec3::ZERO;
-    for _ in 0..SAMPLES {
-        let t = voxel_raymarch(&ray, sdf, &grid);
-        let sample_color = match t {
-            Some((hit, info)) => {
-                hit.color
-                // Vec3::splat(info.steps as f32 / STEPS as f32)
-            }
-            None => background_color(&ray.dir()),
-        };
-
-        color += sample_color / SAMPLES as f32;
-    }
+    // let t = raymarch(&ray, dist, sampler, &grid);
+    let t = voxel_raymarch(&ray, dist, sampler, &grid);
+    let color = match t {
+        None => background_color(&ray.dir()),
+        Some(info) => {
+            // Vec3::splat(info.steps as f32 / STEPS as f32)
+            (info.pos % 25.).floor() / 25.
+            // Vec3::splat(0.)
+        }
+    };
 
     let color = Vec4::from((color, 1.));
     unsafe { output.write(id.truncate(), color) };
@@ -100,12 +107,54 @@ pub fn render(
 fn world_sdf(time: f32) -> impl Fn(Vec3) -> Hit {
     move |p| {
         let ground = sd_plane(p - vec3(0., 0.1, 0.), Vec3::Y).color(vec3(0., 1., 0.));
-        let ball = sd_sphere(p - vec3(time.sin(), 1., 2.), 1.).color(vec3(0., 0., 1.));
+        let ball = sd_sphere(
+            op_repetition(p - vec3(time.sin(), time.cos(), 3.), vec3(5., 5., 5.)),
+            1.,
+        )
+        .color(vec3(0., 0., 1.));
         ground.smooth_union(ball, 0.1)
     }
 }
 
-fn voxel_raymarch(ray: &Ray, sdf: &SdfImage, grid: &Grid) -> Option<(Hit, HitInfo)> {
+fn raymarch(ray: &Ray, dist: &BakedDistTex, sampler: &Sampler, grid: &Grid) -> Option<HitInfo> {
+    // Translate ray to voxel space
+    let o = grid.to_grid(ray.pos());
+    let dir = ray.dir();
+
+    let Some((t_enter, t_exit)) = ray_box(o, dir, Vec3::ZERO, Vec3::splat(grid.size)) else {
+        return None;
+    };
+
+    let mut t = t_enter + EPSILON;
+    for i in 0..STEPS {
+        if t >= t_exit - EPSILON {
+            break;
+        }
+
+        let pos = o + dir * t;
+
+        // Check for hit at current pos
+        let d = dist.sample_by_lod(*sampler, pos / grid.size, 0.);
+        if d <= EPSILON {
+            return Some(HitInfo {
+                steps: i,
+                dist: t * grid.voxel_size,
+                pos,
+            });
+        }
+
+        t += d;
+    }
+
+    return None;
+}
+
+fn voxel_raymarch(
+    ray: &Ray,
+    dist: &BakedDistTex,
+    sampler: &Sampler,
+    grid: &Grid,
+) -> Option<HitInfo> {
     // Translate ray to voxel space
     let o = grid.to_grid(ray.pos());
     let dir = ray.dir();
@@ -128,14 +177,19 @@ fn voxel_raymarch(ray: &Ray, sdf: &SdfImage, grid: &Grid) -> Option<(Hit, HitInf
         }
 
         // Check for hit at current pos
-        let res = Hit::unpack(sdf.read(idx.as_uvec3()));
-        if res.d == 0. {
+        let uvw = (idx.as_vec3() + 0.5) / grid.size;
+        let d = dist.sample_by_lod(*sampler, uvw, 0.);
+        if d <= EPSILON {
             let _ = t;
-            return Some((res, HitInfo { steps: i, dist: t }));
+            return Some(HitInfo {
+                steps: i,
+                dist: t,
+                pos: idx.as_vec3(),
+            });
         }
 
         // Skip voxels known to be empty
-        let safe = res.d - HALF_DIAG;
+        let safe = d - HALF_DIAG;
         if t + safe > tmax.min_element() {
             t += safe;
             (idx, tmax) = seed(o, dir, step, t);
@@ -194,11 +248,7 @@ fn background_color(dir: &Vec3) -> Vec3 {
 const _: () = assert!(core::mem::size_of::<ShaderConstants>() % 16 == 0);
 
 impl ShaderConstants {
-    pub fn grid(&self) -> Grid {
-        Grid::new(
-            -Vec3::splat(self.sdf_size as f32) * VOXEL_SIZE / 2.,
-            VOXEL_SIZE,
-            self.sdf_size as f32,
-        )
+    pub fn grid(&self, voxel_size: f32) -> Grid {
+        Grid::new(self.sdf_size as f32, voxel_size)
     }
 }

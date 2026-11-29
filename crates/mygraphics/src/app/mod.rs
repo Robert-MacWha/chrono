@@ -19,7 +19,7 @@ pub struct Raymarcher {
 const SPEED: f32 = 0.8;
 const ROTATION_SPEED: f32 = 3.;
 const FOV: f32 = 70f32.to_radians();
-const SDF_SIZE: u32 = 128;
+const SDF_SIZE: u32 = 256;
 
 impl Game for Raymarcher {
     fn new(state: &mut GameState) -> Result<Self> {

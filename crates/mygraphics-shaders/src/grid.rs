@@ -3,18 +3,18 @@ use glam::Vec3;
 pub struct Grid {
     /// World-space position of the volume's min corner
     pub min: Vec3,
-    /// World-space units per voxel
-    pub voxel_size: f32,
     /// Voxels per side
     pub size: f32,
+    /// World-space units per voxel
+    pub voxel_size: f32,
 }
 
 impl Grid {
-    pub fn new(min: Vec3, voxel_size: f32, size: f32) -> Self {
+    pub fn new(size: f32, voxel_size: f32) -> Self {
         Grid {
-            min,
-            voxel_size,
+            min: -Vec3::splat(size) * voxel_size * 0.5,
             size,
+            voxel_size,
         }
     }
 

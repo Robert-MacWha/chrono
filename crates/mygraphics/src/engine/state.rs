@@ -35,8 +35,9 @@ impl State {
         let adapter =
             wgpu::util::initialize_adapter_from_env_or_default(&instance, Some(&surface)).await?;
 
-        let required_features =
-            wgpu::Features::IMMEDIATES | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let required_features = wgpu::Features::IMMEDIATES
+            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+            | wgpu::Features::FLOAT32_FILTERABLE;
         let required_limits = wgpu::Limits {
             max_immediate_size: 128,
             ..Default::default()
