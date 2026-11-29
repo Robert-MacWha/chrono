@@ -50,10 +50,10 @@ impl Game for Raymarcher {
     fn render(&mut self, state: &GameState, frame: &mut Frame) -> Result<()> {
         let constants = ShaderConstants {
             camera: self.camera.as_shader_camera(),
+            frame: state.timer.frame() as u32,
             time: state.timer.elapsed(),
             surface_width: state.surface_size.width,
             surface_height: state.surface_size.height,
-            _pad0: 0,
         };
         self.pipeline.update(&state.queue, &constants);
 

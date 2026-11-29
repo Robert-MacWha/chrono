@@ -2,6 +2,7 @@ use glam::{IVec3, Vec3};
 
 use crate::{ray::Ray, raymarch::HitInfo};
 
+#[allow(unused)]
 pub fn raymarch(
     ray: &Ray,
     sdf: impl Fn(Vec3) -> f32,

@@ -16,17 +16,12 @@ use winit::dpi::PhysicalSize;
 #[allow(unused)]
 pub struct RaymarchComputePipeline {
     constants: Buffer,
+
+    accumulation_view: TextureView,
     output_view: TextureView,
     render_pass: RenderPass,
 
     blitter: TextureBlitter,
-}
-
-pub struct BakePass {
-    pipeline: ComputePipeline,
-    bind_group: BindGroup,
-
-    baked: bool,
 }
 
 pub struct RenderPass {
@@ -49,6 +44,22 @@ impl RaymarchComputePipeline {
             mapped_at_creation: false,
         });
 
+        let accumulation_texture = device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d {
+                width: out_size.width,
+                height: out_size.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba32Float,
+            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let accumulation_view = accumulation_texture.create_view(&Default::default());
+
         let output_texture = device.create_texture(&TextureDescriptor {
             label: None,
             size: Extent3d {
@@ -65,13 +76,20 @@ impl RaymarchComputePipeline {
         });
         let output_view = output_texture.create_view(&Default::default());
 
-        let render_pass = RenderPass::new(device, &module, &constants, &output_view);
+        let render_pass = RenderPass::new(
+            device,
+            &module,
+            &constants,
+            &accumulation_view,
+            &output_view,
+        );
 
         let blitter = TextureBlitter::new(device, out_format);
 
         Ok(Self {
-            output_view,
             constants,
+            accumulation_view,
+            output_view,
             render_pass,
             blitter,
         })
@@ -110,6 +128,7 @@ impl RenderPass {
         device: &Device,
         module: &ShaderModule,
         constants: &Buffer,
+        accumulation_view: &TextureView,
         output_view: &TextureView,
     ) -> RenderPass {
         let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -127,6 +146,16 @@ impl RenderPass {
                 },
                 BindGroupLayoutEntry {
                     binding: 1,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::StorageTexture {
+                        access: StorageTextureAccess::ReadWrite,
+                        format: TextureFormat::Rgba32Float,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
                     visibility: ShaderStages::COMPUTE,
                     ty: BindingType::StorageTexture {
                         access: StorageTextureAccess::ReadWrite,
@@ -163,6 +192,10 @@ impl RenderPass {
                 },
                 BindGroupEntry {
                     binding: 1,
+                    resource: BindingResource::TextureView(accumulation_view),
+                },
+                BindGroupEntry {
+                    binding: 2,
                     resource: BindingResource::TextureView(output_view),
                 },
             ],

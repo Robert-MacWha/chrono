@@ -1,5 +1,6 @@
 use glam::{Vec3, Vec3A};
 
+#[derive(Clone)]
 pub struct Ray {
     pos: Vec3A,
     dir: Vec3A,
