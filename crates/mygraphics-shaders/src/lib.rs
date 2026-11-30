@@ -14,17 +14,20 @@ use spirv_std::{
 
 use crate::{
     camera::Camera,
+    hash::{hash_ivec3, pcg_hash},
     hashmap::insert,
     hit::{Hit, Material},
-    rand::{hash_ivec3, pcg_hash, rand_f32, rand_unit_vec3},
+    rand::{rand_f32, rand_unit_vec3},
     ray::Ray,
     raymarch::voxel::{self, HALF_DIAG},
-    sdf::{op_rotation, sd_box, sd_plane, sd_torus},
+    sdf::{op_rotation, sd_box, sd_plane, sd_sphere, sd_torus},
 };
 
 pub mod camera;
+mod hash;
 mod hashmap;
 pub mod hit;
+mod noise;
 mod rand;
 pub mod ray;
 mod raymarch;
@@ -34,7 +37,7 @@ const STEPS: usize = 1024;
 const MAX_DIST: f32 = 64.;
 #[allow(unused)]
 const EPSILON: f32 = 1e-2;
-const VOXEL_SIZE: f32 = 1. / 8.;
+const VOXEL_SIZE: f32 = 1. / 16.;
 const MAX_DEPTH: u32 = 4;
 
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -63,7 +66,7 @@ pub fn screen_to_voxel(
 ) {
     let ray = constants.view_ray(id);
 
-    let sdf = world_sdf();
+    let sdf = world_sdf(constants, false);
     let Some(hit) = voxel::raymarch(&ray, sdf, STEPS, MAX_DIST, VOXEL_SIZE, false) else {
         unsafe { screen_to_voxel.write(id.truncate(), 0) }
         return;
@@ -129,15 +132,17 @@ pub fn shade_voxel(
     let pos = voxel_positions[slot as usize].to_vec3();
     let view_dir = (pos - constants.camera.pos.to_vec3()).normalize();
 
-    const SAMPLES: usize = 200;
+    const SAMPLES: usize = 20;
 
     let mut color = Vec3::ZERO;
     for _ in 0..SAMPLES {
-        color += voxel_color(&mut seed, pos, view_dir);
+        color += voxel_color(constants, &mut seed, pos, view_dir);
     }
 
     color /= SAMPLES as f32;
-    voxel_colors[slot as usize] = color.to_vec3a();
+
+    let old = voxel_colors[slot as usize];
+    voxel_colors[slot as usize] = color.to_vec3a() * 0.001 + old * 0.999;
 }
 
 #[spirv(compute(threads(8, 8, 1)))]
@@ -162,55 +167,94 @@ pub fn render(
 }
 
 /// Returns the color of the voxel at `pos` from the perspective of `dir`.
-fn voxel_color(seed: &mut u32, mut pos: Vec3, mut incoming_dir: Vec3) -> Vec3 {
+fn voxel_color(
+    constants: &ShaderConstants,
+    seed: &mut u32,
+    mut pos: Vec3,
+    mut incoming_dir: Vec3,
+) -> Vec3 {
     // Prepare SDFs
-    let sdf = world_sdf();
+    let sdf = world_sdf(constants, true);
 
-    let mut albedo = Vec3::ONE;
+    let mut throughput = Vec3::ONE;
+    let mut radiance = Vec3::ZERO;
 
     for _ in 0..MAX_DEPTH {
         let normal = normal(pos, &sdf);
 
         let t = sdf(pos);
         let material = t.material;
+        radiance += throughput * t.material.emission;
 
         let (dir, attenuation) = scatter(seed, incoming_dir, normal, material);
-        albedo *= attenuation;
+        throughput *= attenuation;
 
         let origin = pos + normal * (HALF_DIAG * VOXEL_SIZE - t.d + EPSILON);
         let ray = Ray::new(origin, dir);
         let Some(hit) = voxel::raymarch(&ray, &sdf, STEPS, MAX_DIST, VOXEL_SIZE, true) else {
-            albedo *= background_color(dir);
-            return albedo;
+            return radiance + throughput * background_color(dir);
         };
 
         pos = hit.pos;
         incoming_dir = dir;
     }
 
-    return Vec3::ZERO;
+    return radiance;
 }
 
 /// Returns the world SDF
-fn world_sdf() -> impl Fn(Vec3) -> Hit {
+fn world_sdf(constants: &ShaderConstants, show_hidden: bool) -> impl Fn(Vec3) -> Hit {
     move |p| {
-        let ground = sd_plane(p - vec3(0., 0.1, 0.), Vec3::Y).albedo(vec3(0., 0.8, 0.));
+        let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(0., 0.8, 0.));
+        let mut sdf = ground;
 
-        let roof = sd_box(p - vec3(-5., 5., -5.), vec3(10., 0.2, 10.)).albedo(Vec3::ONE);
-        let cube = sd_box(p - vec3(3., 2., 3.), Vec3::splat(2.))
+        if show_hidden {
+            let player_body = sd_box(
+                constants.camera.pos.to_vec3() + p + vec3(0.1, 0.4, 0.1),
+                vec3(0.2, 0.8, 0.2),
+            )
+            .albedo(Vec3::ONE);
+            let player_head =
+                sd_sphere(constants.camera.pos.to_vec3() + p - vec3(0., 0.9, 0.), 0.4)
+                    .albedo(Vec3::ONE)
+                    .emission(100., 0., 0.);
+
+            sdf = sdf.union(player_body).union(player_head);
+        }
+        let sphere = sd_sphere(p - vec3(0., 1., 12.), 3.)
+            .albedo(vec3(0.7, 0.7, 0.75))
+            .metallic(1.)
+            .roughness(0.);
+        let cube = sd_box(p - vec3(5., 2., 5.), vec3(1., 4., 4.))
             .albedo(vec3(0.8, 0.7, 0.4))
             .metallic(1.)
             .roughness(0.);
         let torus = sd_torus(
             op_rotation(
-                p - vec3(-2., 1., 3.),
+                p - vec3(-5., 1., 5.),
                 Quat::from_rotation_x(90f32.to_radians()),
             ),
-            vec2(1., 0.5),
+            vec2(1.5, 0.5),
         )
         .albedo(vec3(0.8, 0., 0.));
+        let light_r = sd_sphere(p - vec3(0., 1., 2.5), 0.3)
+            .albedo(vec3(1., 1., 1.))
+            .emission(50., 0., 0.);
+        let light_g = sd_sphere(p - vec3(0., 0., 2.), 0.3)
+            .albedo(vec3(1., 1., 1.))
+            .emission(0., 50., 0.);
+        let light_b = sd_sphere(p - vec3(0., 1., 1.5), 0.3)
+            .albedo(vec3(1., 1., 1.))
+            .emission(0., 0., 50.);
 
-        ground.union(roof).union(cube).union(torus)
+        let light = light_r
+            .smooth_union(light_g, 0.2)
+            .smooth_union(light_b, 0.2);
+
+        sdf.smooth_union(torus, 0.4)
+            .smooth_union(sphere, 0.5)
+            .union(cube)
+            .union(light)
     }
 }
 
@@ -262,7 +306,7 @@ fn scatter(seed: &mut u32, dir_in: Vec3, normal: Vec3, m: Material) -> (Vec3, Ve
 
 fn background_color(dir: Vec3) -> Vec3 {
     let a = (dir.y + 1.) * 0.5;
-    vec3(1., 1., 1.) * (1. - a) + vec3(0.5, 0.7, 1.) * a
+    (vec3(1., 1., 1.) * (1. - a) + vec3(0.5, 0.7, 1.) * a) * 0.05
 }
 
 fn mix(a: Vec3, b: Vec3, t: f32) -> Vec3 {

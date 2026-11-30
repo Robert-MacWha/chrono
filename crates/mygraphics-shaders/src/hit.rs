@@ -15,6 +15,7 @@ pub struct Material {
     pub albedo: Vec3,
     pub metallic: f32,
     pub roughness: f32,
+    pub emission: Vec3,
 }
 
 impl Hit {
@@ -30,6 +31,11 @@ impl Hit {
 
     pub fn roughness(mut self, roughness: f32) -> Hit {
         self.material.roughness = roughness;
+        self
+    }
+
+    pub fn emission(mut self, r: f32, g: f32, b: f32) -> Hit {
+        self.material.emission = vec3(r, g, b);
         self
     }
 
@@ -68,6 +74,7 @@ impl Material {
             albedo: self.albedo * t + o.albedo * it,
             metallic: self.metallic * t + o.metallic * it,
             roughness: self.roughness * t + o.roughness * it,
+            emission: self.emission * t + o.emission * it,
         }
     }
 }
@@ -78,6 +85,7 @@ impl Default for Material {
             albedo: vec3(1., 0., 1.),
             metallic: 0.,
             roughness: 1.,
+            emission: Vec3::ZERO,
         }
     }
 }
