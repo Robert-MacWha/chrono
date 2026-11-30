@@ -18,7 +18,7 @@ use crate::{
     hit::{Hit, Material},
     rand::{hash_ivec3, pcg_hash, rand_f32, rand_unit_vec3},
     ray::Ray,
-    raymarch::voxel,
+    raymarch::voxel::{self, HALF_DIAG},
     sdf::{op_rotation, sd_box, sd_plane, sd_torus},
 };
 
@@ -64,7 +64,7 @@ pub fn screen_to_voxel(
     let ray = constants.view_ray(id);
 
     let sdf = world_sdf();
-    let Some(hit) = voxel::raymarch(&ray, sdf, 0, STEPS, MAX_DIST, VOXEL_SIZE) else {
+    let Some(hit) = voxel::raymarch(&ray, sdf, STEPS, MAX_DIST, VOXEL_SIZE, false) else {
         unsafe { screen_to_voxel.write(id.truncate(), 0) }
         return;
     };
@@ -170,13 +170,16 @@ fn voxel_color(seed: &mut u32, mut pos: Vec3, mut incoming_dir: Vec3) -> Vec3 {
 
     for _ in 0..MAX_DEPTH {
         let normal = normal(pos, &sdf);
-        let material = sdf(pos).material;
+
+        let t = sdf(pos);
+        let material = t.material;
 
         let (dir, attenuation) = scatter(seed, incoming_dir, normal, material);
         albedo *= attenuation;
 
-        let ray = Ray::new(pos, dir);
-        let Some(hit) = voxel::raymarch(&ray, &sdf, 1, STEPS, MAX_DIST, VOXEL_SIZE) else {
+        let origin = pos + normal * (HALF_DIAG * VOXEL_SIZE - t.d + EPSILON);
+        let ray = Ray::new(origin, dir);
+        let Some(hit) = voxel::raymarch(&ray, &sdf, STEPS, MAX_DIST, VOXEL_SIZE, true) else {
             albedo *= background_color(dir);
             return albedo;
         };
