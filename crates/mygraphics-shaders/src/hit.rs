@@ -4,38 +4,33 @@ use spirv_std::num_traits::Float;
 
 use crate::sdf::{smin, smin_blend};
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Default)]
 pub struct Hit {
     pub d: f32,
-    pub color: Vec3,
+    pub material: Material,
 }
 
-const SOLID: u32 = 1 << 31;
+#[derive(Copy, Clone)]
+pub struct Material {
+    pub albedo: Vec3,
+    pub metallic: f32,
+    pub roughness: f32,
+}
 
 impl Hit {
-    pub fn new(d: f32, color: Vec3) -> Hit {
-        Hit { d, color }
+    pub fn albedo(mut self, albedo: Vec3) -> Hit {
+        self.material.albedo = albedo;
+        self
     }
 
-    pub fn unpack(bits: u32) -> Hit {
-        if bits & SOLID == 0 {
-            let d = f32::from_bits(bits);
-            Hit::new(d, Vec3::ZERO)
-        } else {
-            unpack_material(bits & !SOLID)
-        }
+    pub fn metallic(mut self, metallic: f32) -> Hit {
+        self.material.metallic = metallic;
+        self
     }
 
-    pub fn packed(&self) -> u32 {
-        if self.d > 0. {
-            self.d.to_bits()
-        } else {
-            SOLID | pack_material(&self)
-        }
-    }
-
-    pub fn color(self, color: Vec3) -> Hit {
-        Hit { d: self.d, color }
+    pub fn roughness(mut self, roughness: f32) -> Hit {
+        self.material.roughness = roughness;
+        self
     }
 
     pub fn union(self, o: Hit) -> Hit {
@@ -46,7 +41,7 @@ impl Hit {
         let m = smin_blend(self.d, o.d, k);
         Hit {
             d: smin(self.d, o.d, k),
-            color: self.color * m + o.color * (1. - m),
+            material: self.material.blend(o.material, m),
         }
     }
 
@@ -56,7 +51,7 @@ impl Hit {
         } else {
             Hit {
                 d: -o.d,
-                color: o.color,
+                material: o.material,
             }
         }
     }
@@ -66,27 +61,23 @@ impl Hit {
     }
 }
 
-impl Default for Hit {
-    fn default() -> Self {
-        Hit {
-            d: 0.,
-            color: vec3(1., 0., 1.),
+impl Material {
+    pub fn blend(&self, o: Material, t: f32) -> Material {
+        let it = 1. - t;
+        Material {
+            albedo: self.albedo * t + o.albedo * it,
+            metallic: self.metallic * t + o.metallic * it,
+            roughness: self.roughness * t + o.roughness * it,
         }
     }
 }
 
-fn pack_material(hit: &Hit) -> u32 {
-    let r = (hit.color.x * 255.).floor() as u32;
-    let g = (hit.color.y * 255.).floor() as u32;
-    let b = (hit.color.z * 255.).floor() as u32;
-
-    r << 16 | g << 8 | b
-}
-
-fn unpack_material(bits: u32) -> Hit {
-    let r = ((bits >> 16) & 0xff) as f32;
-    let g = ((bits >> 8) & 0xff) as f32;
-    let b = (bits & 0xff) as f32;
-
-    Hit::new(0., vec3(r / 255., g / 255., b / 255.))
+impl Default for Material {
+    fn default() -> Self {
+        Material {
+            albedo: vec3(1., 0., 1.),
+            metallic: 0.,
+            roughness: 1.,
+        }
+    }
 }

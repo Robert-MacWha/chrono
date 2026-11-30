@@ -1,29 +1,37 @@
 #![no_std]
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Quat, UVec3, Vec2, Vec3, Vec4, vec2, vec3};
+use glam::{IVec3, Quat, UVec3, Vec3, Vec3A, Vec4, vec2, vec3};
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
-use spirv_std::{Image, num_traits::Pow, spirv};
+use spirv_std::{
+    Image,
+    arch::atomic_i_increment,
+    memory::{Scope, Semantics},
+    num_traits::Pow,
+    spirv,
+};
 
 use crate::{
     camera::Camera,
-    hit::Hit,
-    rand::{rand_f32, rand_unit_on_hemisphere, rand_vec2},
+    hashmap::insert,
+    hit::{Hit, Material},
+    rand::{hash_ivec3, pcg_hash, rand_f32, rand_unit_vec3},
     ray::Ray,
-    raymarch::{smooth, voxel},
-    sdf::{op_rotation, sd_plane, sd_sphere, sd_torus},
+    raymarch::voxel,
+    sdf::{op_rotation, sd_box, sd_plane, sd_torus},
 };
 
 pub mod camera;
+mod hashmap;
 pub mod hit;
 mod rand;
 pub mod ray;
 mod raymarch;
 pub mod sdf;
 
-const STEPS: usize = 512;
-const MAX_DIST: f32 = 128.;
+const STEPS: usize = 1024;
+const MAX_DIST: f32 = 64.;
 #[allow(unused)]
 const EPSILON: f32 = 1e-2;
 const VOXEL_SIZE: f32 = 1. / 8.;
@@ -33,81 +41,148 @@ const MAX_DEPTH: u32 = 4;
 #[repr(C)]
 pub struct ShaderConstants {
     pub camera: Camera,
-    pub time: f32,
     pub frame: u32,
     pub surface_width: u32,
     pub surface_height: u32,
+    pub voxels_capacity: u32,
 }
 
-type AccumulationImage = Image!(2D, format = rgba32f, sampled = false);
+type ScreenToVoxelImage = Image!(2D, format = r32ui, sampled = false);
 type OutputImage = Image!(2D, format = rgba8, sampled = false);
+
+#[spirv(compute(threads(8, 8, 1)))]
+pub fn screen_to_voxel(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
+    #[spirv(descriptor_set = 0, binding = 1)] screen_to_voxel: &ScreenToVoxelImage,
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] voxels: &mut [u32],
+    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] live_count: &mut [u32],
+    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] miss_count: &mut [u32],
+    #[spirv(descriptor_set = 0, binding = 5, storage_buffer)] live_list: &mut [u32],
+    #[spirv(descriptor_set = 0, binding = 6, storage_buffer)] voxel_positions: &mut [Vec3A],
+) {
+    let ray = constants.view_ray(id);
+
+    let sdf = world_sdf();
+    let Some(hit) = voxel::raymarch(&ray, sdf, 0, STEPS, MAX_DIST, VOXEL_SIZE) else {
+        unsafe { screen_to_voxel.write(id.truncate(), 0) }
+        return;
+    };
+
+    let key = hash_ivec3(hit.idx);
+    let check = hash_ivec3(hit.idx + IVec3::ONE);
+
+    let Some((slot, claimed)) = insert(voxels, constants.voxels_capacity, key, check) else {
+        unsafe {
+            atomic_i_increment::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+                &mut miss_count[0],
+            )
+        };
+        return;
+    };
+
+    // ptr from pixel to voxel
+    unsafe { screen_to_voxel.write(id.truncate(), slot) }
+
+    if claimed == 0 {
+        return;
+    }
+
+    // First time claiming a voxel, also record in the live list
+    let idx = unsafe {
+        atomic_i_increment::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut live_count[3],
+        )
+    };
+
+    if idx % 64 == 0 {
+        // Increment the workgroup for every 64th idx, so that `shade_voxel` is run the correct number of times
+        unsafe {
+            atomic_i_increment::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+                &mut live_count[0],
+            )
+        };
+    }
+
+    live_list[idx as usize] = slot;
+    voxel_positions[slot as usize] = hit.pos.to_vec3a();
+}
+
+#[spirv(compute(threads(64, 1, 1)))]
+pub fn shade_voxel(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
+    #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] live_count: &[u32],
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] live_list: &[u32],
+    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] voxel_positions: &[Vec3A],
+    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] voxel_colors: &mut [Vec3A],
+) {
+    let idx = id.x;
+    let live_count = live_count[3];
+    if idx >= live_count {
+        return;
+    }
+
+    let mut seed = pcg_hash(constants.frame) ^ idx;
+
+    let slot = live_list[idx as usize];
+    let pos = voxel_positions[slot as usize].to_vec3();
+    let view_dir = (pos - constants.camera.pos.to_vec3()).normalize();
+
+    const SAMPLES: usize = 200;
+
+    let mut color = Vec3::ZERO;
+    for _ in 0..SAMPLES {
+        color += voxel_color(&mut seed, pos, view_dir);
+    }
+
+    color /= SAMPLES as f32;
+    voxel_colors[slot as usize] = color.to_vec3a();
+}
 
 #[spirv(compute(threads(8, 8, 1)))]
 pub fn render(
     #[spirv(global_invocation_id)] id: UVec3,
     #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
-    #[spirv(descriptor_set = 0, binding = 1)] accumulator: &AccumulationImage,
-    #[spirv(descriptor_set = 0, binding = 2)] output: &OutputImage,
+    #[spirv(descriptor_set = 0, binding = 1)] screen_to_voxel: &ScreenToVoxelImage,
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] voxel_colors: &[Vec3A],
+    #[spirv(descriptor_set = 0, binding = 3)] output: &OutputImage,
 ) {
-    let mut seed = constants.time.to_bits();
-    seed = rand_f32(&mut seed).to_bits() + id.x;
-    seed = rand_f32(&mut seed).to_bits() + id.y;
+    let slot = screen_to_voxel.read(id.truncate());
 
-    // Prepare view ray
-    let px = id.truncate().as_vec2() + 0.5;
-    let w = constants.surface_width as f32;
-    let h = constants.surface_height as f32;
-    let uv = vec2(px.x / w, 1. - px.y / h);
-
-    let ray = constants.camera.view_ray(uv);
-
-    // Cast primary view ray
-    let color = Vec4::from((ray_color(constants, &mut seed, &ray), 1.));
-
-    // Accumulate color
-    let prev = accumulator.read(id.truncate());
-    let new = prev + (color - prev) / (constants.frame as f32);
-    unsafe { accumulator.write(id.truncate(), new) }
-    unsafe { output.write(id.truncate(), new) };
-}
-
-/// Returns the colour for a given ray
-fn ray_color(constants: &ShaderConstants, seed: &mut u32, ray: &Ray) -> Vec3 {
-    let mut ray = ray.clone();
-
-    // Prepare SDFs
-    let hit_sdf = world_sdf();
-    let dist_sdf = |p: Vec3| hit_sdf(p).d;
-
-    // Cast initial view ray
-    let Some(hit) = smooth::raymarch(&ray, dist_sdf, STEPS, MAX_DIST, EPSILON) else {
-        return background_color(ray.dir());
+    let color = if slot == 0 {
+        let ray = constants.view_ray(id);
+        background_color(ray.dir())
+    } else {
+        voxel_colors[slot as usize].to_vec3()
     };
 
-    let surface_color = hit_sdf(hit.pos).color;
-    let surface_normal = normal(hit.pos, dist_sdf);
+    let color = Vec4::from((color, 1.));
+    unsafe { output.write(id.truncate(), color) };
+}
 
-    // Calculate GI ray
-    ray = Ray::new(
-        hit.pos + surface_normal * EPSILON,
-        rand_unit_on_hemisphere(seed, surface_normal),
-    );
+/// Returns the color of the voxel at `pos` from the perspective of `dir`.
+fn voxel_color(seed: &mut u32, mut pos: Vec3, mut incoming_dir: Vec3) -> Vec3 {
+    // Prepare SDFs
+    let sdf = world_sdf();
 
-    // Cast GI ray
-    let mut color = surface_color;
-    for _ in 1..MAX_DEPTH + 1 {
-        let Some(hit) = smooth::raymarch(&ray, dist_sdf, STEPS, MAX_DIST, EPSILON) else {
-            color *= background_color(ray.dir());
-            return color;
+    let mut albedo = Vec3::ONE;
+
+    for _ in 0..MAX_DEPTH {
+        let normal = normal(pos, &sdf);
+        let material = sdf(pos).material;
+
+        let (dir, attenuation) = scatter(seed, incoming_dir, normal, material);
+        albedo *= attenuation;
+
+        let ray = Ray::new(pos, dir);
+        let Some(hit) = voxel::raymarch(&ray, &sdf, 1, STEPS, MAX_DIST, VOXEL_SIZE) else {
+            albedo *= background_color(dir);
+            return albedo;
         };
 
-        color *= hit_sdf(hit.pos).color;
-
-        let surface_normal = normal(hit.pos, dist_sdf);
-        ray = Ray::new(
-            hit.pos + surface_normal * EPSILON,
-            rand_unit_on_hemisphere(seed, surface_normal),
-        );
+        pos = hit.pos;
+        incoming_dir = dir;
     }
 
     return Vec3::ZERO;
@@ -116,9 +191,13 @@ fn ray_color(constants: &ShaderConstants, seed: &mut u32, ray: &Ray) -> Vec3 {
 /// Returns the world SDF
 fn world_sdf() -> impl Fn(Vec3) -> Hit {
     move |p| {
-        let ground = sd_plane(p - vec3(0., 0.1, 0.), Vec3::Y).color(vec3(0., 0.8, 0.));
+        let ground = sd_plane(p - vec3(0., 0.1, 0.), Vec3::Y).albedo(vec3(0., 0.8, 0.));
 
-        let ball = sd_sphere(p - vec3(0.5, 1., 3.), 1.).color(vec3(0.8, 0.8, 0.8));
+        let roof = sd_box(p - vec3(-5., 5., -5.), vec3(10., 0.2, 10.)).albedo(Vec3::ONE);
+        let cube = sd_box(p - vec3(3., 2., 3.), Vec3::splat(2.))
+            .albedo(vec3(0.8, 0.7, 0.4))
+            .metallic(1.)
+            .roughness(0.);
         let torus = sd_torus(
             op_rotation(
                 p - vec3(-2., 1., 3.),
@@ -126,25 +205,80 @@ fn world_sdf() -> impl Fn(Vec3) -> Hit {
             ),
             vec2(1., 0.5),
         )
-        .color(vec3(0.8, 0., 0.));
+        .albedo(vec3(0.8, 0., 0.));
 
-        ground.union(ball).union(torus)
+        ground.union(roof).union(cube).union(torus)
     }
 }
 
-fn normal(p: Vec3, sdf: impl Fn(Vec3) -> f32) -> Vec3 {
-    const E: f32 = 0.001;
+fn normal(p: Vec3, sdf: impl Fn(Vec3) -> Hit) -> Vec3 {
     let k0 = Vec3::new(1.0, -1.0, -1.0);
     let k1 = Vec3::new(-1.0, -1.0, 1.0);
     let k2 = Vec3::new(-1.0, 1.0, -1.0);
     let k3 = Vec3::new(1.0, 1.0, 1.0);
-    (k0 * sdf(p + k0 * E) + k1 * sdf(p + k1 * E) + k2 * sdf(p + k2 * E) + k3 * sdf(p + k3 * E))
+    (k0 * sdf(p + k0 * EPSILON).d
+        + k1 * sdf(p + k1 * EPSILON).d
+        + k2 * sdf(p + k2 * EPSILON).d
+        + k3 * sdf(p + k3 * EPSILON).d)
         .normalize()
+}
+
+/// Returns (direction, attenuation)
+fn scatter(seed: &mut u32, dir_in: Vec3, normal: Vec3, m: Material) -> (Vec3, Vec3) {
+    let v = dir_in.normalize();
+    let cos_i = Vec3::dot(-v, normal).clamp(0., 1.);
+
+    // Fresnel, colored for metals
+    let f0 = mix(Vec3::splat(0.04), m.albedo, m.metallic);
+    let f = f0 + (1. - f0) * (1. - cos_i).pow(5.);
+
+    // Lobe weights
+    let w_spec = f;
+    let w_diff = (1. - f) * (1. - m.metallic) * m.albedo;
+
+    // Probability of choosing the specular lobe
+    let p_spec = avg3(w_spec) / (avg3(w_spec) + avg3(w_diff)).max(EPSILON);
+
+    // Candidate directions
+    let rough = m.roughness * m.roughness;
+    let spec_dir = (v.reflect(normal) + rough * rand_unit_vec3(seed)).normalize();
+    let diff_dir = (normal + rand_unit_vec3(seed)).normalize();
+
+    let (mut dir, attenuation) = if rand_f32(seed) < p_spec {
+        (spec_dir, w_spec / p_spec.max(EPSILON))
+    } else {
+        (diff_dir, w_diff / (1. - p_spec).max(EPSILON))
+    };
+
+    // Mirror reflections pointing into surface
+    let dn = dir.dot(normal);
+    dir -= 2.0 * dn.min(0.) * normal;
+
+    (dir, attenuation)
 }
 
 fn background_color(dir: Vec3) -> Vec3 {
     let a = (dir.y + 1.) * 0.5;
     vec3(1., 1., 1.) * (1. - a) + vec3(0.5, 0.7, 1.) * a
+}
+
+fn mix(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    a * (1. - t) + b * t
+}
+
+fn avg3(a: Vec3) -> f32 {
+    (a.x + a.y + a.z) / 3.
+}
+
+impl ShaderConstants {
+    pub fn view_ray(&self, id: UVec3) -> Ray {
+        let px = id.truncate().as_vec2() + 0.5;
+        let w = self.surface_width as f32;
+        let h = self.surface_height as f32;
+        let uv = vec2(px.x / w, 1. - px.y / h);
+
+        self.camera.view_ray(uv)
+    }
 }
 
 const _: () = assert!(core::mem::size_of::<ShaderConstants>() % 16 == 0);

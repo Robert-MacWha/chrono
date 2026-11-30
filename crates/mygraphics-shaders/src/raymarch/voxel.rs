@@ -1,11 +1,12 @@
 use glam::{IVec3, Vec3};
 
-use crate::{ray::Ray, raymarch::HitInfo};
+use crate::{hit::Hit, ray::Ray, raymarch::HitInfo};
 
 #[allow(unused)]
 pub fn raymarch(
     ray: &Ray,
-    sdf: impl Fn(Vec3) -> f32,
+    sdf: impl Fn(Vec3) -> Hit,
+    min_steps: usize,
     steps: usize,
     max_dist: f32,
     voxel_size: f32,
@@ -21,6 +22,7 @@ pub fn raymarch(
     let delta = dir_inv.abs();
 
     let mut t = 0.;
+    let mut norma = Vec3::ZERO;
     let (mut idx, mut tmax) = seed(o, dir, dir_inv, step, t);
     for i in 0..steps {
         if t >= max_dist {
@@ -29,12 +31,13 @@ pub fn raymarch(
 
         // Check for hit at current pos
         let pos = (idx.as_vec3() + 0.5) * voxel_size;
-        let d = sdf(pos) / voxel_size;
-        if d <= HALF_DIAG {
+        let d = sdf(pos).d / voxel_size;
+        if d <= HALF_DIAG && i > min_steps {
             return Some(HitInfo {
                 steps: i,
                 dist: t * voxel_size,
                 pos,
+                idx,
             });
         }
 

@@ -2,7 +2,7 @@ use core::f32::consts::TAU;
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
 
-use glam::{Vec2, Vec3, vec2, vec3};
+use glam::{IVec3, Vec2, Vec3, vec2, vec3};
 
 /// Returns a random float in the range [0, 1)
 pub fn rand_f32(seed: &mut u32) -> f32 {
@@ -34,7 +34,12 @@ pub fn rand_unit_on_hemisphere(seed: &mut u32, normal: Vec3) -> Vec3 {
     }
 }
 
-fn pcg_hash(input: u32) -> u32 {
+/// Returns the hashed IVec3
+pub fn hash_ivec3(i: IVec3) -> u32 {
+    pcg_hash(i.x as u32 ^ pcg_hash(i.y as u32 ^ pcg_hash(i.z as u32)))
+}
+
+pub fn pcg_hash(input: u32) -> u32 {
     let state = input.wrapping_mul(747796405).wrapping_add(2891336453);
     let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277803737);
     (word >> 22) ^ word
