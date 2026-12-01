@@ -20,7 +20,7 @@ use crate::{
     rand::{rand_f32, rand_unit_vec3},
     ray::Ray,
     raymarch::voxel::{self, HALF_DIAG},
-    sdf::{op_rotation, sd_box, sd_plane, sd_sphere, sd_torus},
+    sdf::{op_repetition, op_rotation, sd_box, sd_plane, sd_sphere, sd_torus},
 };
 
 pub mod camera;
@@ -33,9 +33,9 @@ pub mod ray;
 mod raymarch;
 pub mod sdf;
 
-const STEPS: usize = 256;
-const MAX_DIST: f32 = 64.;
-const SAMPLES: usize = 30;
+const STEPS: usize = 1024;
+const MAX_DIST: f32 = 1024.;
+const SAMPLES: usize = 15;
 #[allow(unused)]
 const EPSILON: f32 = 1e-2;
 const VOXEL_SIZE: f32 = 1. / 8.;
@@ -166,7 +166,7 @@ pub fn shade_voxel(
     let old_color = old.truncate();
     let n = old.w + 1.;
 
-    let alpha = (1. / n).max(0.005);
+    let alpha = (1. / n).max(0.001);
     voxel_colors[slot as usize] = Vec4::from((mix(old_color, color, alpha), n));
 }
 
@@ -232,42 +232,27 @@ fn world_sdf(constants: &ShaderConstants, show_hidden: bool) -> impl Fn(Vec3) ->
     let t = constants.frame as f32 / 100.;
     move |p| {
         let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(0.4, 0.4, 0.4));
+        let roof = sd_plane(p - vec3(0., 5., 0.), Vec3::NEG_Y).albedo(vec3(0.8, 0.8, 0.8));
 
-        let roof = sd_box(p - vec3(-10., 5., -10.), vec3(20., 1., 20.)).albedo(vec3(0.8, 0.8, 0.8));
-
-        let cube = sd_box(p - vec3(5., 2., 5.), vec3(1., 4., 4.))
-            .albedo(vec3(0.8, 0.7, 0.4))
-            .metallic(1.)
-            .roughness(0.);
-
-        let torus = sd_torus(
-            op_rotation(
-                p - vec3(-5., 1., 5.),
-                Quat::from_rotation_x(90f32.to_radians()),
-            ),
-            vec2(t.sin() + 1., 0.5),
+        let pillar = sd_box(
+            op_repetition(p - vec3(4., 0., 4.), vec3(8., 0., 8.)),
+            vec3(0.5, 5., 0.5),
         )
-        .albedo(vec3(0.8, 0., 0.))
-        .metallic(1.)
-        .roughness(0.);
+        .albedo(vec3(0.8, 0.8, 0.8));
 
-        let light_r = sd_sphere(p - vec3(0., 0., 2.), 0.3)
+        let light_r = sd_sphere(p - vec3(-2., 1., 5.), 0.5)
             .albedo(vec3(1., 1., 1.))
-            .emission(10., 0., 0.);
-        let light_g = sd_sphere(p - vec3(0., 1., 2.), 0.3)
+            .emission(30., 0., 0.);
+        let light_g = sd_sphere(p - vec3(0., 1., 5.), 0.5)
             .albedo(vec3(1., 1., 1.))
             .emission(0., 30., 0.);
-        let light_b = sd_sphere(p - vec3(0., 2., 2.), 0.3)
+        let light_b = sd_sphere(p - vec3(2., 1., 5.), 0.5)
             .albedo(vec3(1., 1., 1.))
-            .emission(0., 0., 10.);
+            .emission(0., 0., 30.);
 
         let light = light_r.union(light_b).union(light_g);
 
-        ground
-            .smooth_union(torus, 0.4)
-            .union(roof)
-            .union(cube)
-            .union(light)
+        ground.union(roof).union(pillar).union(light)
     }
 }
 
@@ -319,16 +304,11 @@ fn scatter(seed: &mut u32, _: Vec3, normal: Vec3, m: Material) -> (Vec3, Vec3) {
 }
 
 fn background_color(dir: Vec3) -> Vec3 {
-    let a = (dir.y + 1.) * 0.5;
-    (vec3(1., 1., 1.) * (1. - a) + vec3(0.5, 0.7, 1.) * a)
+    Vec3::ZERO
 }
 
 fn mix(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     a * (1. - t) + b * t
-}
-
-fn avg3(a: Vec3) -> f32 {
-    (a.x + a.y + a.z) / 3.
 }
 
 impl ShaderConstants {
