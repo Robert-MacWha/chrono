@@ -1,12 +1,12 @@
 #![no_std]
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, Quat, UVec3, Vec3, Vec3A, Vec4, vec2, vec3};
+use glam::{IVec3, Quat, UVec3, Vec3, Vec3A, Vec4, vec2, vec3, vec4};
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
 use spirv_std::{
     Image,
-    arch::atomic_i_increment,
+    arch::{atomic_exchange, atomic_i_increment},
     memory::{Scope, Semantics},
     num_traits::Pow,
     spirv,
@@ -33,12 +33,13 @@ pub mod ray;
 mod raymarch;
 pub mod sdf;
 
-const STEPS: usize = 1024;
-const MAX_DIST: f32 = 512.;
+const STEPS: usize = 256;
+const MAX_DIST: f32 = 128.;
+const SAMPLES: usize = 50;
 #[allow(unused)]
 const EPSILON: f32 = 1e-2;
-const VOXEL_SIZE: f32 = 1. / 16.;
-const MAX_DEPTH: u32 = 4;
+const VOXEL_SIZE: f32 = 1. / 8.;
+const MAX_DEPTH: u32 = 3;
 
 #[derive(Copy, Clone, Pod, Zeroable)]
 #[repr(C)]
@@ -59,10 +60,12 @@ pub fn screen_to_voxel(
     #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
     #[spirv(descriptor_set = 0, binding = 1)] screen_to_voxel: &ScreenToVoxelImage,
     #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] voxels: &mut [u32],
-    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] live_count: &mut [u32],
-    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] miss_count: &mut [u32],
-    #[spirv(descriptor_set = 0, binding = 5, storage_buffer)] live_list: &mut [u32],
-    #[spirv(descriptor_set = 0, binding = 6, storage_buffer)] voxel_positions: &mut [Vec3A],
+    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] last_seen: &mut [u32],
+    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] live_count: &mut [u32],
+    #[spirv(descriptor_set = 0, binding = 5, storage_buffer)] miss_count: &mut [u32],
+    #[spirv(descriptor_set = 0, binding = 6, storage_buffer)] live_list: &mut [u32],
+    #[spirv(descriptor_set = 0, binding = 7, storage_buffer)] voxel_positions: &mut [Vec3A],
+    #[spirv(descriptor_set = 0, binding = 8, storage_buffer)] voxel_colors: &mut [Vec4],
 ) {
     let ray = constants.view_ray(id);
 
@@ -75,7 +78,14 @@ pub fn screen_to_voxel(
     let key = hash_ivec3(hit.idx);
     let check = hash_ivec3(hit.idx + IVec3::ONE);
 
-    let Some((slot, claimed)) = insert(voxels, constants.voxels_capacity, key, check) else {
+    let Some((slot, newly_claimed)) = insert(
+        voxels,
+        last_seen,
+        constants.frame,
+        constants.voxels_capacity,
+        key,
+        check,
+    ) else {
         unsafe {
             atomic_i_increment::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
                 &mut miss_count[0],
@@ -84,14 +94,23 @@ pub fn screen_to_voxel(
         return;
     };
 
-    // ptr from pixel to voxel
+    // Record ptr from pixel to voxel
     unsafe { screen_to_voxel.write(id.truncate(), slot) }
 
-    if claimed == 0 {
-        return;
+    // TODO: If last_seen was updated, it's the first time claiming the voxel
+    // Record the voxel as seen this frame
+    let prev = unsafe {
+        atomic_exchange::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut last_seen[slot as usize],
+            constants.frame,
+        )
+    };
+
+    if prev == constants.frame {
+        return; // Voxel was already claimed this frame
     }
 
-    // First time claiming a voxel, also record in the live list
+    // First time claiming a voxel, record in the live list
     let idx = unsafe {
         atomic_i_increment::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
             &mut live_count[3],
@@ -107,6 +126,10 @@ pub fn screen_to_voxel(
         };
     }
 
+    if newly_claimed == 1 {
+        voxel_colors[slot as usize] = Vec4::ZERO;
+    }
+
     live_list[idx as usize] = slot;
     voxel_positions[slot as usize] = hit.pos.to_vec3a();
 }
@@ -118,7 +141,7 @@ pub fn shade_voxel(
     #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] live_count: &[u32],
     #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] live_list: &[u32],
     #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] voxel_positions: &[Vec3A],
-    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] voxel_colors: &mut [Vec3A],
+    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] voxel_colors: &mut [Vec4],
 ) {
     let idx = id.x;
     let live_count = live_count[3];
@@ -132,8 +155,6 @@ pub fn shade_voxel(
     let pos = voxel_positions[slot as usize].to_vec3();
     let view_dir = (pos - constants.camera.pos.to_vec3()).normalize();
 
-    const SAMPLES: usize = 10;
-
     let mut color = Vec3::ZERO;
     for _ in 0..SAMPLES {
         color += voxel_color(constants, &mut seed, pos, view_dir);
@@ -142,7 +163,10 @@ pub fn shade_voxel(
     color /= SAMPLES as f32;
 
     let old = voxel_colors[slot as usize];
-    voxel_colors[slot as usize] = color.to_vec3a() * 0.01 + old * 0.99;
+    let old_color = old.truncate();
+    let n = old.w + 1.;
+    let alpha = (1. / n).max(0.04);
+    voxel_colors[slot as usize] = Vec4::from((mix(old_color, color, alpha), n));
 }
 
 #[spirv(compute(threads(8, 8, 1)))]
@@ -150,7 +174,7 @@ pub fn render(
     #[spirv(global_invocation_id)] id: UVec3,
     #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
     #[spirv(descriptor_set = 0, binding = 1)] screen_to_voxel: &ScreenToVoxelImage,
-    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] voxel_colors: &[Vec3A],
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] voxel_colors: &[Vec4],
     #[spirv(descriptor_set = 0, binding = 3)] output: &OutputImage,
 ) {
     let slot = screen_to_voxel.read(id.truncate());
@@ -159,7 +183,7 @@ pub fn render(
         let ray = constants.view_ray(id);
         background_color(ray.dir())
     } else {
-        voxel_colors[slot as usize].to_vec3()
+        voxel_colors[slot as usize].truncate()
     };
 
     let color = Vec4::from((color, 1.));

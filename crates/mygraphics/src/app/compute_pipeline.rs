@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use anyhow::Result;
-use glam::Vec3A;
+use glam::{Vec3A, Vec4};
 use mygraphics::engine::{Frame, GameState};
 use mygraphics_shaders::ShaderConstants;
 use wgpu::{
@@ -17,7 +17,6 @@ use wgpu::{
     util::{DownloadBuffer, TextureBlitter},
     wgt::TextureDescriptor,
 };
-use wgpu_profiler::{GpuProfiler, GpuProfilerSettings};
 use winit::dpi::PhysicalSize;
 
 #[allow(unused)]
@@ -28,6 +27,8 @@ pub struct RaymarchComputePipeline {
     screen_to_voxel_view: TextureView,
     // HashSet(voxel_slot)
     voxels_buffer: Buffer,
+    // HashMap(slot -> last seen frame)
+    last_seen_buffer: Buffer,
 
     // Count of live voxels
     // [workgroups, 1, 1, count]
@@ -37,7 +38,7 @@ pub struct RaymarchComputePipeline {
     // List of live voxels, containing their slot
     live_list_buffer: Buffer,
 
-    // HashMap(slot -> idx)
+    // HashMap(slot -> (position))
     voxel_position_buffer: Buffer,
     // HashMap(slot -> color)
     voxel_color_buffer: Buffer,
@@ -109,6 +110,13 @@ impl RaymarchComputePipeline {
             mapped_at_creation: false,
         });
 
+        let last_seen_buffer = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: (voxel_buffer_capacity as usize * size_of::<u32>()) as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let live_count_buffer = device.create_buffer(&BufferDescriptor {
             label: None,
             size: (4 * size_of::<u32>()) as u64,
@@ -144,7 +152,7 @@ impl RaymarchComputePipeline {
 
         let voxel_color_buffer = device.create_buffer(&BufferDescriptor {
             label: None,
-            size: (voxel_buffer_capacity as usize * size_of::<Vec3A>()) as u64,
+            size: (voxel_buffer_capacity as usize * size_of::<Vec4>()) as u64,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -171,10 +179,12 @@ impl RaymarchComputePipeline {
             &constants,
             &screen_to_voxel_view,
             &voxels_buffer,
+            &last_seen_buffer,
             &live_count_buffer,
             &miss_count_buffer,
             &live_list_buffer,
             &voxel_position_buffer,
+            &voxel_color_buffer,
         );
         let voxel_shade_pass = VoxelShadePass::new(
             device,
@@ -200,6 +210,7 @@ impl RaymarchComputePipeline {
             constants,
             screen_to_voxel_view,
             voxels_buffer,
+            last_seen_buffer,
             live_count_buffer,
             miss_count_buffer,
             live_list_buffer,
@@ -245,7 +256,6 @@ impl RaymarchComputePipeline {
         self.load_miss_count(&state.device, &state.queue);
 
         // Clear live count
-        frame.encoder.clear_buffer(&self.voxels_buffer, 0, None);
         state.queue.write_buffer(
             &self.live_count_buffer,
             0,
@@ -319,10 +329,12 @@ impl ScreenToVoxelPass {
         constants: &Buffer,
         screen_to_voxel_view: &TextureView,
         voxels_buffer: &Buffer,
+        last_seen_buffer: &Buffer,
         live_count_buffer: &Buffer,
         miss_count_buffer: &Buffer,
         live_list_buffer: &Buffer,
         voxel_position_buffer: &Buffer,
+        voxel_color_buffer: &Buffer,
     ) -> ScreenToVoxelPass {
         let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
@@ -397,6 +409,26 @@ impl ScreenToVoxelPass {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -433,19 +465,27 @@ impl ScreenToVoxelPass {
                 },
                 BindGroupEntry {
                     binding: 3,
-                    resource: live_count_buffer.as_entire_binding(),
+                    resource: last_seen_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 4,
-                    resource: miss_count_buffer.as_entire_binding(),
+                    resource: live_count_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 5,
-                    resource: live_list_buffer.as_entire_binding(),
+                    resource: miss_count_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 6,
+                    resource: live_list_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 7,
                     resource: voxel_position_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: voxel_color_buffer.as_entire_binding(),
                 },
             ],
         });
