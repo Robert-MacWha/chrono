@@ -68,7 +68,7 @@ pub fn screen_to_voxel(
 ) {
     let ray = constants.view_ray(id);
 
-    let sdf = world_sdf(constants, false);
+    let sdf = world_sdf(constants);
     let Some(hit) = voxel::raymarch(&ray, sdf, STEPS, MAX_DIST, VOXEL_SIZE, false) else {
         unsafe { screen_to_voxel.write(id.truncate(), 0) }
         return;
@@ -198,7 +198,7 @@ fn voxel_color(
     mut incoming_dir: Vec3,
 ) -> Vec3 {
     // Prepare SDFs
-    let sdf = world_sdf(constants, true);
+    let sdf = world_sdf(constants);
 
     let mut throughput = Vec3::ONE;
     let mut radiance = Vec3::ZERO;
@@ -227,8 +227,7 @@ fn voxel_color(
 }
 
 /// Returns the world SDF
-fn world_sdf(constants: &ShaderConstants, show_hidden: bool) -> impl Fn(Vec3) -> Hit {
-    let t = constants.frame as f32 / 100.;
+fn world_sdf(_: &ShaderConstants) -> impl Fn(Vec3) -> Hit {
     move |p| {
         let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(0.4, 0.4, 0.4));
         let roof = sd_plane(p - vec3(0., 5., 0.), Vec3::NEG_Y).albedo(vec3(0.8, 0.8, 0.8));

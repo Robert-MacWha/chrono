@@ -1,47 +1,46 @@
+use crate::components::{Camera, PlayerController};
 use anyhow::Result;
+use chrono_engine::{Frame, Game, GameState};
 use glam::vec3;
-use mygraphics::{
-    components::Camera,
-    engine::{Frame, Game, GameState},
-};
-use mygraphics_shaders::ShaderConstants;
+use shaders::ShaderConstants;
 use wgpu_profiler::GpuTimerQueryResult;
 use winit::{dpi::PhysicalSize, event::WindowEvent};
 
-use crate::app::compute_pipeline::RaymarchComputePipeline;
+use crate::app::pipeline::RaymarchPipeline;
 
-mod compute_pipeline;
+const SPEED: f32 = 0.8;
+const ROTATION_SPEED: f32 = 3.;
+const FOV: f32 = 70f32.to_radians();
 
 pub struct Raymarcher {
-    pipeline: RaymarchComputePipeline,
+    pipeline: RaymarchPipeline,
+    player: PlayerController,
     camera: Camera,
 
     voxel_buffer_capacity: u32,
     live_buffer_capacity: u32,
 }
 
-const SPEED: f32 = 0.8;
-const ROTATION_SPEED: f32 = 3.;
-const FOV: f32 = 70f32.to_radians();
-
 impl Game for Raymarcher {
     fn new(state: &mut GameState) -> Result<Self> {
         let aspect_ratio = state.surface_size.width as f32 / state.surface_size.height as f32;
 
-        let mut camera = Camera::new(SPEED, ROTATION_SPEED, FOV, aspect_ratio);
+        let player = PlayerController::new(SPEED, ROTATION_SPEED);
+        let mut camera = Camera::new(FOV, aspect_ratio);
         camera.pos = vec3(0., 1., 0.);
 
         let voxel_buffer_capacity = 2u32.pow(24);
         let live_buffer_capacity = 2u32.pow(20);
 
         Ok(Self {
-            pipeline: RaymarchComputePipeline::new(
+            pipeline: RaymarchPipeline::new(
                 &state.device,
                 state.surface_format,
                 state.surface_size,
                 voxel_buffer_capacity,
                 live_buffer_capacity,
             )?,
+            player,
             camera,
             voxel_buffer_capacity,
             live_buffer_capacity,
@@ -49,7 +48,9 @@ impl Game for Raymarcher {
     }
 
     fn update(&mut self, state: &mut GameState) -> Result<()> {
-        self.camera.update(state);
+        self.player.update(state);
+        self.camera.pos = self.player.pos;
+        self.camera.dir = self.player.dir;
 
         Ok(())
     }

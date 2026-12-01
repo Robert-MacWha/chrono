@@ -2,7 +2,7 @@ use egui_wgpu::ScreenDescriptor;
 use wgpu::{Device, TextureFormat};
 use winit::{event::WindowEvent, window::Window};
 
-use crate::engine::{frame::Frame, game_state::GameState};
+use crate::{frame::Frame, game_state::GameState};
 
 /// egui input handling and rendering.
 pub struct Ui {

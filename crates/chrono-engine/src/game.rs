@@ -1,7 +1,7 @@
 use anyhow::Result;
 use winit::event::WindowEvent;
 
-use crate::engine::{frame::Frame, game_state::GameState};
+use crate::{frame::Frame, game_state::GameState};
 
 pub trait Game: Sized {
     fn new(state: &mut GameState) -> Result<Self>;

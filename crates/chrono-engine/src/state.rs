@@ -5,7 +5,7 @@ use wgpu::{CommandEncoderDescriptor, SurfaceTexture, TextureViewDescriptor};
 use wgpu_profiler::{GpuProfiler, GpuProfilerSettings};
 use winit::{dpi::LogicalSize, event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
-use crate::engine::{
+use crate::{
     InputManager, frame::Frame, game_state::GameState, swapchain::SwapchainManager, timer::Timer,
     ui::Ui,
 };

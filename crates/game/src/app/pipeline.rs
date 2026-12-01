@@ -4,9 +4,9 @@ use std::sync::{
 };
 
 use anyhow::Result;
+use chrono_engine::{Frame, GameState};
 use glam::{Vec3A, Vec4};
-use mygraphics::engine::{Frame, GameState};
-use mygraphics_shaders::ShaderConstants;
+use shaders::ShaderConstants;
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBindingType,
@@ -20,7 +20,7 @@ use wgpu::{
 use winit::dpi::PhysicalSize;
 
 #[allow(unused)]
-pub struct RaymarchComputePipeline {
+pub struct RaymarchPipeline {
     constants: Buffer,
 
     // (uv -> voxel_slot)
@@ -70,7 +70,7 @@ pub struct RenderPass {
     bind_group: BindGroup,
 }
 
-impl RaymarchComputePipeline {
+impl RaymarchPipeline {
     pub fn new(
         device: &Device,
         out_format: TextureFormat,
@@ -237,6 +237,7 @@ impl RaymarchComputePipeline {
     }
 
     /// Resizes the render pipeline's output texture
+    #[expect(unused)]
     pub fn resize(
         &mut self,
         device: &Device,

@@ -436,6 +436,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "chrono-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "cargo-gpu-install",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "env_logger",
+ "glam",
+ "pollster",
+ "raw-window-handle",
+ "wgpu",
+ "wgpu-profiler",
+ "winit",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -940,6 +959,27 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "game"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "cargo-gpu-install",
+ "chrono-engine",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "env_logger",
+ "glam",
+ "pollster",
+ "raw-window-handle",
+ "shaders",
+ "wgpu",
+ "wgpu-profiler",
+ "winit",
 ]
 
 [[package]]
@@ -1519,35 +1559,6 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "mygraphics"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "cargo-gpu-install",
- "egui",
- "egui-wgpu",
- "egui-winit",
- "env_logger",
- "glam",
- "mygraphics-shaders",
- "pollster",
- "raw-window-handle",
- "wgpu",
- "wgpu-profiler",
- "winit",
-]
-
-[[package]]
-name = "mygraphics-shaders"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "glam",
- "spirv-std",
 ]
 
 [[package]]
@@ -2575,6 +2586,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "shaders"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "spirv-std",
 ]
 
 [[package]]

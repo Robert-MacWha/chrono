@@ -1,5 +1,5 @@
 [package]
-name = "mygraphics"
+name = "game"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -10,7 +10,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-mygraphics-shaders.workspace = true
+chrono-engine.workspace = true
+shaders.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 env_logger.workspace = true

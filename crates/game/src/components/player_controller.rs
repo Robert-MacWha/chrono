@@ -1,26 +1,20 @@
+use chrono_engine::GameState;
 use glam::Vec3;
-use mygraphics_shaders::camera::Camera as ShaderCamera;
 use winit::keyboard::KeyCode;
 
-use crate::engine::GameState;
-
-#[derive(Copy, Clone, Default)]
-pub struct Camera {
-    pub speed: f32,
-    pub rotation_speed: f32,
-    pub fov: f32,
-    pub aspect_ratio: f32,
+pub struct PlayerController {
     pub pos: Vec3,
     pub dir: Vec3,
+    pub speed: f32,
+    pub rotation_speed: f32,
 }
 
-impl Camera {
-    pub fn new(speed: f32, rotation_speed: f32, fov: f32, aspect_ratio: f32) -> Self {
-        Camera {
+impl PlayerController {
+    pub fn new(speed: f32, rotation_speed: f32) -> Self {
+        PlayerController {
             speed,
             rotation_speed,
-            fov,
-            aspect_ratio,
+
             pos: Vec3::ZERO,
             dir: Vec3::Z,
         }
@@ -67,9 +61,5 @@ impl Camera {
         if state.input_manager.is_pressed(&KeyCode::ShiftLeft) {
             self.pos.y -= speed;
         }
-    }
-
-    pub fn as_shader_camera(&self) -> ShaderCamera {
-        ShaderCamera::new(self.pos, self.dir, self.fov, self.aspect_ratio)
     }
 }

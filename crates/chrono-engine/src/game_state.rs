@@ -2,7 +2,7 @@ use wgpu::{Device, Queue, TextureFormat};
 use wgpu_profiler::{GpuProfiler, GpuTimerQueryResult};
 use winit::dpi::PhysicalSize;
 
-use crate::engine::{InputManager, timer::Timer};
+use crate::{InputManager, timer::Timer};
 
 /// Engine state the application is allowed to access.
 pub struct GameState {
