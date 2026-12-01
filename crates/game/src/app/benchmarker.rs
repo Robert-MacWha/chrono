@@ -103,5 +103,5 @@ fn gpu_timings_ui(ui: &mut egui::Ui, results: &[GpuTimerQueryResult], depth: usi
 }
 
 fn timer_query_duration_s(q: &GpuTimerQueryResult) -> Option<f32> {
-    q.time.clone().map(|t| t.end as f32 - t.start as f32)
+    q.time.clone().map(|t| (t.end - t.start) as f32)
 }
