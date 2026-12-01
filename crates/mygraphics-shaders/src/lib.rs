@@ -1,14 +1,13 @@
 #![no_std]
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, Quat, UVec3, Vec3, Vec3A, Vec4, vec2, vec3};
+use glam::{IVec3, UVec3, Vec3, Vec3A, Vec4, vec2, vec3};
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
 use spirv_std::{
     Image,
     arch::{atomic_exchange, atomic_i_increment},
     memory::{Scope, Semantics},
-    num_traits::Pow,
     spirv,
 };
 
@@ -17,10 +16,10 @@ use crate::{
     hash::{hash_ivec3, pcg_hash},
     hashmap::insert,
     hit::{Hit, Material},
-    rand::{rand_f32, rand_unit_vec3},
+    rand::rand_unit_vec3,
     ray::Ray,
     raymarch::voxel::{self, HALF_DIAG},
-    sdf::{op_repetition, op_rotation, sd_box, sd_plane, sd_sphere, sd_torus},
+    sdf::{op_repetition, sd_box, sd_plane, sd_sphere},
 };
 
 pub mod camera;
@@ -269,6 +268,7 @@ fn normal(p: Vec3, sdf: impl Fn(Vec3) -> Hit) -> Vec3 {
 }
 
 /// Returns (direction, attenuation)
+/// TODO: Seperate functions for diffuse and specular scattering
 fn scatter(seed: &mut u32, _: Vec3, normal: Vec3, m: Material) -> (Vec3, Vec3) {
     // let v = dir_in.normalize();
     // let cos_i = Vec3::dot(-v, normal).clamp(0., 1.);

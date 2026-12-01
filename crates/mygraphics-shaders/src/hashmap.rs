@@ -26,7 +26,12 @@ pub fn insert(
     let mut oldest_prev = 0u32;
     let mut oldest_age = EVICTION_THRESHOLD;
 
-    for i in 0..MAX_PROBES {
+    for _ in 0..MAX_PROBES {
+        // Check if the slot already contains our key
+        if keys[slot as usize] == check {
+            return Some((slot, 0));
+        }
+
         let prev = unsafe {
             atomic_compare_exchange::<
                 u32,

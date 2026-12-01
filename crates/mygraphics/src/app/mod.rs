@@ -2,7 +2,7 @@ use anyhow::Result;
 use glam::vec3;
 use mygraphics::{
     components::Camera,
-    engine::{Frame, Game, GameState, Timer},
+    engine::{Frame, Game, GameState},
 };
 use mygraphics_shaders::ShaderConstants;
 use wgpu_profiler::GpuTimerQueryResult;
