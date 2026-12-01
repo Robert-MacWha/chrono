@@ -205,6 +205,7 @@ impl RaymarchPipeline {
             device,
             &module,
             &constants,
+            &voxels_buffer,
             &live_count_buffer,
             &live_list_buffer,
             &voxel_position_buffer,
@@ -550,6 +551,7 @@ impl VoxelShadePass {
         device: &Device,
         module: &ShaderModule,
         constants: &Buffer,
+        voxels_buffer: &Buffer,
         live_count_buffer: &Buffer,
         live_list_buffer: &Buffer,
         voxel_position_buffer: &Buffer,
@@ -603,7 +605,7 @@ impl VoxelShadePass {
                     binding: 4,
                     visibility: ShaderStages::COMPUTE,
                     ty: BindingType::Buffer {
-                        ty: BufferBindingType::Storage { read_only: false },
+                        ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -611,6 +613,16 @@ impl VoxelShadePass {
                 },
                 BindGroupLayoutEntry {
                     binding: 5,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 6,
                     visibility: ShaderStages::COMPUTE,
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Storage { read_only: true },
@@ -647,22 +659,26 @@ impl VoxelShadePass {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: live_count_buffer.as_entire_binding(),
+                    resource: voxels_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 2,
-                    resource: live_list_buffer.as_entire_binding(),
+                    resource: live_count_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 3,
-                    resource: voxel_position_buffer.as_entire_binding(),
+                    resource: live_list_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 4,
-                    resource: voxel_accumulator_buffer.as_entire_binding(),
+                    resource: voxel_position_buffer.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 5,
+                    resource: voxel_accumulator_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
                     resource: voxel_color_buffer.as_entire_binding(),
                 },
             ],

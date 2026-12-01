@@ -8,7 +8,7 @@ const MAX_PROBES: u32 = 32;
 const EMPTY: u32 = 0;
 const EVICTION_THRESHOLD: u32 = 30;
 
-/// Inserts (key, value) into `keys` with `keys_cap` capacity.
+/// Inserts (`slot`, `check`) into `keys` with `keys_cap` capacity.
 ///
 /// Returns (slot, newly_claimed)
 pub fn insert(
@@ -84,4 +84,27 @@ pub fn insert(
     }
 
     None // Table is full
+}
+
+/// Returns the index that (`slot`, `check`) would be inserted into `keys`.
+pub fn slot_of(keys: &[u32], keys_cap: u32, slot: u32, check: u32) -> Option<u32> {
+    let check = check | 1;
+    let mut slot = slot & (keys_cap - 1);
+
+    for _ in 0..MAX_PROBES {
+        // Check if the slot already contains our key
+        if keys[slot as usize] == check {
+            return Some(slot);
+        }
+
+        // If we encounter an empty slot, the key can't be here.
+        if keys[slot as usize] == EMPTY {
+            break;
+        }
+
+        // Different value already inserted, try another slot
+        slot = (slot + 1) & (keys_cap - 1);
+    }
+
+    return None;
 }

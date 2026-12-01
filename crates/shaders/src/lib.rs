@@ -14,7 +14,7 @@ use spirv_std::{
 use crate::{
     camera::Camera,
     hash::{hash_ivec3, pcg_hash},
-    hashmap::insert,
+    hashmap::{insert, slot_of},
     hit::{Hit, Material},
     rand::rand_unit_vec3,
     ray::Ray,
@@ -32,14 +32,15 @@ pub mod ray;
 mod raymarch;
 pub mod sdf;
 
-const STEPS: usize = 1024;
-const MAX_DIST: f32 = 1024.;
-const SAMPLES: usize = 15;
+const STEPS: usize = 512;
+const MAX_DIST: f32 = 512.;
+const SAMPLES: usize = 20;
 #[allow(unused)]
 const EPSILON: f32 = 1e-2;
 const VOXEL_SIZE: f32 = 1. / 8.;
 const MAX_DEPTH: u32 = 3;
 const FIXED_POINT_SCALE: f32 = 4096.;
+const MIN_SAMPLES: f32 = 32.;
 
 #[derive(Copy, Clone, Pod, Zeroable)]
 #[repr(C)]
@@ -138,11 +139,12 @@ pub fn screen_to_voxel(
 pub fn shade_voxel(
     #[spirv(global_invocation_id)] id: UVec3,
     #[spirv(descriptor_set = 0, binding = 0, uniform)] constants: &ShaderConstants,
-    #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] live_count: &[u32],
-    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] live_list: &[u32],
-    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] voxel_positions: &[Vec3A],
-    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] voxel_accumulator: &mut [[u32; 4]],
-    #[spirv(descriptor_set = 0, binding = 5, storage_buffer)] voxel_colors: &[Vec4],
+    #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] voxels: &[u32],
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] live_count: &[u32],
+    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] live_list: &[u32],
+    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] voxel_positions: &[Vec3A],
+    #[spirv(descriptor_set = 0, binding = 5, storage_buffer)] voxel_accumulator: &mut [[u32; 4]],
+    #[spirv(descriptor_set = 0, binding = 6, storage_buffer)] voxel_colors: &[Vec4],
 ) {
     // Identify this voxel by its index in the live list
     let idx = id.x;
@@ -161,37 +163,19 @@ pub fn shade_voxel(
     // Accumulate the voxel's color
     let mut color = Vec3::ZERO;
     for _ in 0..SAMPLES {
-        color += voxel_color(constants, &mut seed, pos, view_dir);
+        color += voxel_color(
+            constants,
+            voxels,
+            constants.voxels_capacity,
+            voxel_colors,
+            &mut seed,
+            pos,
+            view_dir,
+        );
     }
 
     color /= SAMPLES as f32;
-    color *= FIXED_POINT_SCALE;
-
-    // Accumulate the voxel's color in the voxel accumulator
-    let color = color.round();
-    unsafe {
-        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
-            &mut voxel_accumulator[slot as usize][0],
-            color.x as u32,
-        )
-    };
-    unsafe {
-        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
-            &mut voxel_accumulator[slot as usize][1],
-            color.y as u32,
-        )
-    };
-    unsafe {
-        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
-            &mut voxel_accumulator[slot as usize][2],
-            color.z as u32,
-        )
-    };
-    unsafe {
-        atomic_i_increment::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
-            &mut voxel_accumulator[slot as usize][3],
-        )
-    };
+    accumulate_color(&mut voxel_accumulator[slot as usize], color);
 }
 
 #[spirv(compute(threads(64, 1, 1)))]
@@ -226,7 +210,7 @@ pub fn resolve_voxel(
     let old_color = old.xyz();
     let n = old.w + 1.;
 
-    let alpha = (1. / n).max(0.001);
+    let alpha = (1. / n).max(0.01);
     let new_color = mix(old_color, color, alpha);
 
     let new = Vec4::from((new_color, n));
@@ -257,6 +241,9 @@ pub fn render(
 /// Returns the color of the voxel at `pos` from the perspective of `dir`.
 fn voxel_color(
     constants: &ShaderConstants,
+    voxels: &[u32],
+    voxels_capacity: u32,
+    voxel_colors: &[Vec4],
     seed: &mut u32,
     mut pos: Vec3,
     mut incoming_dir: Vec3,
@@ -285,27 +272,38 @@ fn voxel_color(
 
         pos = hit.pos;
         incoming_dir = dir;
+
+        let key = hash_ivec3(hit.idx);
+        let check = hash_ivec3(hit.idx + IVec3::ONE);
+
+        if let Some(slot) = slot_of(voxels, voxels_capacity, key, check) {
+            let c = voxel_colors[slot as usize];
+            if c.w >= MIN_SAMPLES {
+                return radiance + throughput * c.truncate();
+            }
+        }
     }
 
     return radiance;
 }
 
 /// Returns the world SDF
-fn world_sdf(_: &ShaderConstants) -> impl Fn(Vec3) -> Hit {
+fn world_sdf(s: &ShaderConstants) -> impl Fn(Vec3) -> Hit {
+    let t = s.frame as f32 / 100.;
     move |p| {
-        let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(0.4, 0.4, 0.4));
-        let roof = sd_plane(p - vec3(0., 5., 0.), Vec3::NEG_Y).albedo(vec3(0.8, 0.8, 0.8));
+        let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(0.3, 0.3, 0.3));
+        let roof = sd_plane(p - vec3(0., 5., 0.), Vec3::NEG_Y).albedo(vec3(0.4, 0.4, 0.4));
 
         let pillar = sd_box(
             op_repetition(p - vec3(4., 0., 4.), vec3(8., 0., 8.)),
             vec3(0.5, 5., 0.5),
         )
-        .albedo(vec3(0.8, 0.8, 0.8));
+        .albedo(vec3(0.4, 0.4, 0.4));
 
         let light_r = sd_sphere(p - vec3(-2., 1., 5.), 0.5)
             .albedo(vec3(1., 1., 1.))
             .emission(30., 0., 0.);
-        let light_g = sd_sphere(p - vec3(0., 1., 5.), 0.5)
+        let light_g = sd_sphere(p - vec3(0., 1., 5. + t.sin() * 10.), 0.5)
             .albedo(vec3(1., 1., 1.))
             .emission(0., 30., 0.);
         let light_b = sd_sphere(p - vec3(2., 1., 5.), 0.5)
@@ -333,45 +331,46 @@ fn normal(p: Vec3, sdf: impl Fn(Vec3) -> Hit) -> Vec3 {
 /// Returns (direction, attenuation)
 /// TODO: Seperate functions for diffuse and specular scattering
 fn scatter(seed: &mut u32, _: Vec3, normal: Vec3, m: Material) -> (Vec3, Vec3) {
-    // let v = dir_in.normalize();
-    // let cos_i = Vec3::dot(-v, normal).clamp(0., 1.);
-
-    // Fresnel, colored for metals
-    // let f0 = mix(Vec3::splat(0.04), m.albedo, m.metallic);
-    // let f = f0 + (1. - f0) * (1. - cos_i).pow(5.);
-
-    // Lobe weights
-    // let w_spec = f;
-    // let w_diff = (1. - f) * (1. - m.metallic) * m.albedo;
-
-    // Probability of choosing the specular lobe
-    // let p_spec = avg3(w_spec) / (avg3(w_spec) + avg3(w_diff)).max(EPSILON);
-
-    // Candidate directions
-    // let rough = m.roughness * m.roughness;
-    // let spec_dir = (v.reflect(normal) + rough * rand_unit_vec3(seed)).normalize();
     let diff_dir = (normal + rand_unit_vec3(seed)).normalize();
     (diff_dir, m.albedo)
-
-    // let (mut dir, attenuation) = if rand_f32(seed) < p_spec {
-    //     (spec_dir, w_spec / p_spec.max(EPSILON))
-    // } else {
-    //     (diff_dir, w_diff / (1. - p_spec).max(EPSILON))
-    // };
-
-    // Mirror reflections pointing into surface
-    // let dn = dir.dot(normal);
-    // dir -= 2.0 * dn.min(0.) * normal;
-
-    // (dir, attenuation)
 }
 
-fn background_color(dir: Vec3) -> Vec3 {
+fn background_color(_: Vec3) -> Vec3 {
     Vec3::ZERO
 }
 
 fn mix(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     a * (1. - t) + b * t
+}
+
+/// Accumulates the color `c` into the accumulator buffer.
+///
+/// Uses fixed-point arithmatics.
+fn accumulate_color(accumulator: &mut [u32; 4], c: Vec3) {
+    let c = (c * FIXED_POINT_SCALE).round();
+    unsafe {
+        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut accumulator[0],
+            c.x as u32,
+        )
+    };
+    unsafe {
+        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut accumulator[1],
+            c.y as u32,
+        )
+    };
+    unsafe {
+        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut accumulator[2],
+            c.z as u32,
+        )
+    };
+    unsafe {
+        atomic_i_increment::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut accumulator[3],
+        )
+    };
 }
 
 impl ShaderConstants {
