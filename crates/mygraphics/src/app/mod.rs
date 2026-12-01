@@ -31,7 +31,7 @@ impl Game for Raymarcher {
         let mut camera = Camera::new(SPEED, ROTATION_SPEED, FOV, aspect_ratio);
         camera.pos = vec3(0., 1., 0.);
 
-        let voxel_buffer_capacity = 2u32.pow(23);
+        let voxel_buffer_capacity = 2u32.pow(24);
         let live_buffer_capacity = 2u32.pow(20);
 
         Ok(Self {

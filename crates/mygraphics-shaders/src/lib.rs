@@ -311,7 +311,7 @@ fn scatter(seed: &mut u32, dir_in: Vec3, normal: Vec3, m: Material) -> (Vec3, Ve
 
 fn background_color(dir: Vec3) -> Vec3 {
     let a = (dir.y + 1.) * 0.5;
-    (vec3(1., 1., 1.) * (1. - a) + vec3(0.5, 0.7, 1.) * a) * 0.
+    (vec3(1., 1., 1.) * (1. - a) + vec3(0.5, 0.7, 1.) * a)
 }
 
 fn mix(a: Vec3, b: Vec3, t: f32) -> Vec3 {

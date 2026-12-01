@@ -36,6 +36,7 @@ impl State {
         let adapter =
             wgpu::util::initialize_adapter_from_env_or_default(&instance, Some(&surface)).await?;
 
+        let adapter_limits = adapter.limits();
         let required_features = wgpu::Features::IMMEDIATES
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
             | wgpu::Features::FLOAT32_FILTERABLE
@@ -44,6 +45,8 @@ impl State {
             | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let required_limits = wgpu::Limits {
             max_immediate_size: 128,
+            max_buffer_size: adapter_limits.max_buffer_size,
+            max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
             ..Default::default()
         };
         let (device, queue) = adapter
