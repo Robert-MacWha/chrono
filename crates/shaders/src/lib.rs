@@ -1,12 +1,12 @@
 #![no_std]
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, UVec3, Vec3, Vec3A, Vec4, vec2, vec3};
+use glam::{IVec3, UVec3, Vec3, Vec3A, Vec4, Vec4Swizzles, vec2, vec3};
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
 use spirv_std::{
     Image,
-    arch::{atomic_exchange, atomic_i_increment},
+    arch::{atomic_exchange, atomic_i_add, atomic_i_increment},
     memory::{Scope, Semantics},
     spirv,
 };
@@ -39,6 +39,7 @@ const SAMPLES: usize = 15;
 const EPSILON: f32 = 1e-2;
 const VOXEL_SIZE: f32 = 1. / 8.;
 const MAX_DEPTH: u32 = 3;
+const FIXED_POINT_SCALE: f32 = 4096.;
 
 #[derive(Copy, Clone, Pod, Zeroable)]
 #[repr(C)]
@@ -140,8 +141,10 @@ pub fn shade_voxel(
     #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] live_count: &[u32],
     #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] live_list: &[u32],
     #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] voxel_positions: &[Vec3A],
-    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] voxel_colors: &mut [Vec4],
+    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] voxel_accumulator: &mut [[u32; 4]],
+    #[spirv(descriptor_set = 0, binding = 5, storage_buffer)] voxel_colors: &[Vec4],
 ) {
+    // Identify this voxel by its index in the live list
     let idx = id.x;
     let live_count = live_count[3];
     if idx >= live_count {
@@ -150,23 +153,84 @@ pub fn shade_voxel(
 
     let mut seed = pcg_hash(constants.frame) ^ idx;
 
+    // Compute the voxel's position and relative view direction
     let slot = live_list[idx as usize];
     let pos = voxel_positions[slot as usize].to_vec3();
     let view_dir = (pos - constants.camera.pos.to_vec3()).normalize();
 
+    // Accumulate the voxel's color
     let mut color = Vec3::ZERO;
     for _ in 0..SAMPLES {
         color += voxel_color(constants, &mut seed, pos, view_dir);
     }
 
     color /= SAMPLES as f32;
+    color *= FIXED_POINT_SCALE;
 
-    let old = voxel_colors[slot as usize];
-    let old_color = old.truncate();
+    // Accumulate the voxel's color in the voxel accumulator
+    let color = color.round();
+    unsafe {
+        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut voxel_accumulator[slot as usize][0],
+            color.x as u32,
+        )
+    };
+    unsafe {
+        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut voxel_accumulator[slot as usize][1],
+            color.y as u32,
+        )
+    };
+    unsafe {
+        atomic_i_add::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut voxel_accumulator[slot as usize][2],
+            color.z as u32,
+        )
+    };
+    unsafe {
+        atomic_i_increment::<u32, { Scope::QueueFamily as u32 }, { Semantics::NONE.bits() }>(
+            &mut voxel_accumulator[slot as usize][3],
+        )
+    };
+}
+
+#[spirv(compute(threads(64, 1, 1)))]
+pub fn resolve_voxel(
+    #[spirv(global_invocation_id)] id: UVec3,
+    #[spirv(descriptor_set = 0, binding = 0, storage_buffer)] live_count: &[u32],
+    #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] live_list: &[u32],
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] voxel_accumulator: &[[u32; 4]],
+    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] voxel_color: &mut [Vec4],
+) {
+    // Identify this voxel by its index in the live list
+    let idx = id.x;
+    let live_count = live_count[3];
+    if idx >= live_count {
+        return;
+    }
+
+    let slot = live_list[idx as usize];
+
+    let r = voxel_accumulator[slot as usize][0] as f32;
+    let g = voxel_accumulator[slot as usize][1] as f32;
+    let b = voxel_accumulator[slot as usize][2] as f32;
+    let count = voxel_accumulator[slot as usize][3] as f32;
+
+    let color = if count > 0. {
+        Vec3::new(r / count, g / count, b / count) / FIXED_POINT_SCALE
+    } else {
+        Vec3::ZERO
+    };
+
+    let old = voxel_color[slot as usize];
+    let old_color = old.xyz();
     let n = old.w + 1.;
 
     let alpha = (1. / n).max(0.001);
-    voxel_colors[slot as usize] = Vec4::from((mix(old_color, color, alpha), n));
+    let new_color = mix(old_color, color, alpha);
+
+    let new = Vec4::from((new_color, n));
+    voxel_color[slot as usize] = new;
 }
 
 #[spirv(compute(threads(8, 8, 1)))]

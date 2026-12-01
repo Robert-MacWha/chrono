@@ -40,6 +40,8 @@ pub struct RaymarchPipeline {
 
     // HashMap(slot -> (position))
     voxel_position_buffer: Buffer,
+    // HashMap(slot -> accumulated color)
+    voxel_accumulator_buffer: Buffer,
     // HashMap(slot -> color)
     voxel_color_buffer: Buffer,
 
@@ -47,6 +49,7 @@ pub struct RaymarchPipeline {
 
     screen_to_voxel_pass: ScreenToVoxelPass,
     voxel_shade_pass: VoxelShadePass,
+    voxel_resolve_pass: VoxelResolvePass,
     render_pass: RenderPass,
 
     blitter: TextureBlitter,
@@ -61,6 +64,11 @@ pub struct ScreenToVoxelPass {
 }
 
 pub struct VoxelShadePass {
+    pipeline: ComputePipeline,
+    bind_group: BindGroup,
+}
+
+pub struct VoxelResolvePass {
     pipeline: ComputePipeline,
     bind_group: BindGroup,
 }
@@ -150,6 +158,13 @@ impl RaymarchPipeline {
             mapped_at_creation: false,
         });
 
+        let voxel_accumulator_buffer = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: (voxel_buffer_capacity as usize * size_of::<u32>() * 4) as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let voxel_color_buffer = device.create_buffer(&BufferDescriptor {
             label: None,
             size: (voxel_buffer_capacity as usize * size_of::<Vec4>()) as u64,
@@ -193,6 +208,15 @@ impl RaymarchPipeline {
             &live_count_buffer,
             &live_list_buffer,
             &voxel_position_buffer,
+            &voxel_accumulator_buffer,
+            &voxel_color_buffer,
+        );
+        let voxel_resolve_pass = VoxelResolvePass::new(
+            device,
+            &module,
+            &live_count_buffer,
+            &live_list_buffer,
+            &voxel_accumulator_buffer,
             &voxel_color_buffer,
         );
         let render_pass = RenderPass::new(
@@ -215,10 +239,12 @@ impl RaymarchPipeline {
             miss_count_buffer,
             live_list_buffer,
             voxel_position_buffer,
+            voxel_accumulator_buffer,
             voxel_color_buffer,
             output_view,
             screen_to_voxel_pass,
             voxel_shade_pass,
+            voxel_resolve_pass,
             render_pass,
             blitter,
             live_count: Arc::default(),
@@ -256,6 +282,10 @@ impl RaymarchPipeline {
         self.load_live_count(&state.device, &state.queue);
         self.load_miss_count(&state.device, &state.queue);
 
+        // Clear per-frame accumulator buffer
+        frame
+            .encoder
+            .clear_buffer(&self.voxel_accumulator_buffer, 0, None);
         // Clear live count
         state.queue.write_buffer(
             &self.live_count_buffer,
@@ -274,6 +304,11 @@ impl RaymarchPipeline {
             {
                 let mut pass = scope.scoped_compute_pass("shade_voxel");
                 self.voxel_shade_pass
+                    .draw(&mut pass, &self.live_count_buffer);
+            }
+            {
+                let mut pass = scope.scoped_compute_pass("resolve_voxel");
+                self.voxel_resolve_pass
                     .draw(&mut pass, &self.live_count_buffer);
             }
             {
@@ -518,6 +553,7 @@ impl VoxelShadePass {
         live_count_buffer: &Buffer,
         live_list_buffer: &Buffer,
         voxel_position_buffer: &Buffer,
+        voxel_accumulator_buffer: &Buffer,
         voxel_color_buffer: &Buffer,
     ) -> VoxelShadePass {
         let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -573,6 +609,16 @@ impl VoxelShadePass {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -613,12 +659,123 @@ impl VoxelShadePass {
                 },
                 BindGroupEntry {
                     binding: 4,
+                    resource: voxel_accumulator_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 5,
                     resource: voxel_color_buffer.as_entire_binding(),
                 },
             ],
         });
 
         VoxelShadePass {
+            pipeline,
+            bind_group,
+        }
+    }
+
+    fn draw(&mut self, pass: &mut ComputePass<'_>, live_count_buffer: &Buffer) {
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_pipeline(&self.pipeline);
+
+        pass.dispatch_workgroups_indirect(live_count_buffer, 0);
+    }
+}
+
+impl VoxelResolvePass {
+    pub fn new(
+        device: &Device,
+        module: &ShaderModule,
+        live_count_buffer: &Buffer,
+        live_list_buffer: &Buffer,
+        voxel_accumulator_buffer: &Buffer,
+        voxel_color_buffer: &Buffer,
+    ) -> VoxelResolvePass {
+        let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let ppl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("resolve_voxel"),
+            layout: Some(&ppl),
+            module,
+            entry_point: Some("resolve_voxel"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &bind_group_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: live_count_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: live_list_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: voxel_accumulator_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: voxel_color_buffer.as_entire_binding(),
+                },
+            ],
+        });
+
+        VoxelResolvePass {
             pipeline,
             bind_group,
         }
