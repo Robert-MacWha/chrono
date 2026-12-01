@@ -1,4 +1,5 @@
 use wgpu::{Device, Queue, TextureFormat};
+use wgpu_profiler::{GpuProfiler, GpuTimerQueryResult};
 use winit::dpi::PhysicalSize;
 
 use crate::engine::{InputManager, timer::Timer};
@@ -11,4 +12,7 @@ pub struct GameState {
     pub surface_size: PhysicalSize<u32>,
     pub timer: Timer,
     pub input_manager: InputManager,
+
+    pub profiler: GpuProfiler,
+    pub gpu_timings: Vec<GpuTimerQueryResult>,
 }

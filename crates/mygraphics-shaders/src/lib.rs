@@ -14,13 +14,13 @@ use spirv_std::{
 
 use crate::{
     camera::Camera,
-    hash::{hash_ivec3, pcg_hash},
+    hash::{hash_ivec3, hash_vec3, pcg_hash},
     hashmap::insert,
     hit::{Hit, Material},
     rand::{rand_f32, rand_unit_vec3},
     ray::Ray,
     raymarch::voxel::{self, HALF_DIAG},
-    sdf::{op_rotation, sd_box, sd_plane, sd_sphere, sd_torus},
+    sdf::{op_repetition, op_repetition_id, op_rotation, sd_box, sd_plane, sd_sphere, sd_torus},
 };
 
 pub mod camera;
@@ -34,7 +34,7 @@ mod raymarch;
 pub mod sdf;
 
 const STEPS: usize = 1024;
-const MAX_DIST: f32 = 64.;
+const MAX_DIST: f32 = 512.;
 #[allow(unused)]
 const EPSILON: f32 = 1e-2;
 const VOXEL_SIZE: f32 = 1. / 16.;
@@ -132,7 +132,7 @@ pub fn shade_voxel(
     let pos = voxel_positions[slot as usize].to_vec3();
     let view_dir = (pos - constants.camera.pos.to_vec3()).normalize();
 
-    const SAMPLES: usize = 20;
+    const SAMPLES: usize = 10;
 
     let mut color = Vec3::ZERO;
     for _ in 0..SAMPLES {
@@ -142,7 +142,7 @@ pub fn shade_voxel(
     color /= SAMPLES as f32;
 
     let old = voxel_colors[slot as usize];
-    voxel_colors[slot as usize] = color.to_vec3a() * 0.001 + old * 0.999;
+    voxel_colors[slot as usize] = color.to_vec3a() * 0.01 + old * 0.99;
 }
 
 #[spirv(compute(threads(8, 8, 1)))]
@@ -204,27 +204,32 @@ fn voxel_color(
 
 /// Returns the world SDF
 fn world_sdf(constants: &ShaderConstants, show_hidden: bool) -> impl Fn(Vec3) -> Hit {
+    let t = constants.frame as f32 / 100.;
     move |p| {
-        let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(0., 0.8, 0.));
+        let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(
+            ((p.x / 100.) % 100.) / 100.,
+            0.8,
+            0.4,
+        ));
         let mut sdf = ground;
 
         if show_hidden {
             let player_body = sd_box(
-                constants.camera.pos.to_vec3() + p + vec3(0.1, 0.4, 0.1),
+                p - constants.camera.pos.to_vec3() + vec3(0.1, 0.4, 0.1),
                 vec3(0.2, 0.8, 0.2),
             )
             .albedo(Vec3::ONE);
             let player_head =
-                sd_sphere(constants.camera.pos.to_vec3() + p - vec3(0., 0.9, 0.), 0.4)
+                sd_sphere(p - constants.camera.pos.to_vec3() - vec3(0., 0.9, 0.), 0.8)
                     .albedo(Vec3::ONE)
                     .emission(100., 0., 0.);
 
             sdf = sdf.union(player_body).union(player_head);
         }
-        let sphere = sd_sphere(p - vec3(0., 1., 12.), 3.)
+
+        let sphere = sd_sphere(p - vec3(0., 1., 3.), 0.5)
             .albedo(vec3(0.7, 0.7, 0.75))
-            .metallic(1.)
-            .roughness(0.);
+            .emission(100., 100., 10.);
         let cube = sd_box(p - vec3(5., 2., 5.), vec3(1., 4., 4.))
             .albedo(vec3(0.8, 0.7, 0.4))
             .metallic(1.)
@@ -234,9 +239,11 @@ fn world_sdf(constants: &ShaderConstants, show_hidden: bool) -> impl Fn(Vec3) ->
                 p - vec3(-5., 1., 5.),
                 Quat::from_rotation_x(90f32.to_radians()),
             ),
-            vec2(1.5, 0.5),
+            vec2(t.sin() + 1., 0.5),
         )
-        .albedo(vec3(0.8, 0., 0.));
+        .albedo(vec3(0.8, 0., 0.))
+        .metallic(1.)
+        .roughness(0.);
         let light_r = sd_sphere(p - vec3(0., 1., 2.5), 0.3)
             .albedo(vec3(1., 1., 1.))
             .emission(50., 0., 0.);
@@ -251,10 +258,8 @@ fn world_sdf(constants: &ShaderConstants, show_hidden: bool) -> impl Fn(Vec3) ->
             .smooth_union(light_g, 0.2)
             .smooth_union(light_b, 0.2);
 
-        sdf.smooth_union(torus, 0.4)
-            .smooth_union(sphere, 0.5)
-            .union(cube)
-            .union(light)
+        sdf.smooth_union(torus, 0.4).union(sphere).union(cube)
+        // .union(light)
     }
 }
 
@@ -306,7 +311,7 @@ fn scatter(seed: &mut u32, dir_in: Vec3, normal: Vec3, m: Material) -> (Vec3, Ve
 
 fn background_color(dir: Vec3) -> Vec3 {
     let a = (dir.y + 1.) * 0.5;
-    (vec3(1., 1., 1.) * (1. - a) + vec3(0.5, 0.7, 1.) * a) * 0.05
+    (vec3(1., 1., 1.) * (1. - a) + vec3(0.5, 0.7, 1.) * a) * 0.
 }
 
 fn mix(a: Vec3, b: Vec3, t: f32) -> Vec3 {

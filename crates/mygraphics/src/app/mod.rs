@@ -5,6 +5,7 @@ use mygraphics::{
     engine::{Frame, Game, GameState, Timer},
 };
 use mygraphics_shaders::ShaderConstants;
+use wgpu_profiler::GpuTimerQueryResult;
 use winit::{dpi::PhysicalSize, event::WindowEvent};
 
 use crate::app::compute_pipeline::RaymarchComputePipeline;
@@ -55,18 +56,16 @@ impl Game for Raymarcher {
 
     fn ui(&mut self, state: &GameState, ctx: &egui::Context) {
         egui::Window::new("Stats").show(ctx, |ui| {
-            ui.label(format!("time: {:.2}s", state.timer.elapsed()));
-            ui.label(format!("fps: {:.0}", 1. / state.timer.frame_time()));
-            ui.label(format!(
-                "frame time: {:.2}ms",
-                state.timer.frame_time() * 1000.,
-            ));
+            time_ui(ui, state);
+            ui.separator();
             ui.label(format!(
                 "voxels: {:} / {:}",
                 self.pipeline.live_count(),
                 self.live_buffer_capacity
             ));
             ui.label(format!("missed: {:}", self.pipeline.miss_count()));
+            ui.separator();
+            gpu_timings_ui(ui, &state.gpu_timings, 0);
         });
     }
 
@@ -80,7 +79,7 @@ impl Game for Raymarcher {
         };
         self.pipeline.update(&state.queue, &constants);
 
-        self.pipeline.draw(&state.device, &state.queue, frame);
+        self.pipeline.draw(&state, frame);
         Ok(())
     }
 
@@ -97,5 +96,26 @@ impl Game for Raymarcher {
 impl Raymarcher {
     fn on_resize(&mut self, size: &PhysicalSize<u32>) {
         self.camera.aspect_ratio = size.width as f32 / size.height as f32;
+    }
+}
+
+fn time_ui(ui: &mut egui::Ui, state: &GameState) {
+    ui.label(format!("time: {:.2}s", state.timer.elapsed()));
+    ui.label(format!("fps: {:.0}", 1. / state.timer.frame_time()));
+    ui.label(format!(
+        "frame time: {:.2}ms",
+        state.timer.frame_time() * 1000.,
+    ));
+}
+
+fn gpu_timings_ui(ui: &mut egui::Ui, results: &[GpuTimerQueryResult], depth: usize) {
+    for result in results {
+        let indent = "  ".repeat(depth);
+        let time = match &result.time {
+            Some(t) => format!("{:.3}ms", (t.end - t.start) * 1000.0),
+            None => "-".to_string(),
+        };
+        ui.monospace(format!("{indent}{}: {time}", result.label));
+        gpu_timings_ui(ui, &result.nested_queries, depth + 1);
     }
 }

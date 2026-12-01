@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use wgpu::{CommandEncoderDescriptor, SurfaceTexture, TextureViewDescriptor};
+use wgpu_profiler::{GpuProfiler, GpuProfilerSettings};
 use winit::{dpi::LogicalSize, event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
 
 use crate::engine::{
@@ -37,7 +38,10 @@ impl State {
 
         let required_features = wgpu::Features::IMMEDIATES
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
-            | wgpu::Features::FLOAT32_FILTERABLE;
+            | wgpu::Features::FLOAT32_FILTERABLE
+            | wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
+            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let required_limits = wgpu::Limits {
             max_immediate_size: 128,
             ..Default::default()
@@ -57,6 +61,15 @@ impl State {
         let swapchain =
             SwapchainManager::new(instance, adapter, device.clone(), window.clone(), surface);
         let ui = Ui::new(&window, &device, swapchain.format());
+        let profiler = GpuProfiler::new(
+            &device,
+            GpuProfilerSettings {
+                enable_timer_queries: true,
+                enable_debug_groups: true,
+                max_num_pending_frames: 3,
+            },
+        )
+        .unwrap();
 
         Ok(Self {
             game: GameState {
@@ -66,6 +79,8 @@ impl State {
                 surface_size: window.inner_size(),
                 timer: Timer::new(),
                 input_manager: InputManager::new(),
+                profiler,
+                gpu_timings: Vec::new(),
             },
             window,
             swapchain,
@@ -115,8 +130,18 @@ impl State {
     }
 
     /// Submits the frame's commands and presents it.
-    pub fn end_frame(&mut self, surface_texture: SurfaceTexture, frame: Frame) {
-        self.game.queue.submit([frame.encoder.finish()]);
-        self.game.queue.present(surface_texture);
+    pub fn end_frame(&mut self, surface_texture: SurfaceTexture, mut frame: Frame) {
+        let game = &mut self.game;
+        game.profiler.resolve_queries(&mut frame.encoder);
+        game.queue.submit([frame.encoder.finish()]);
+        game.queue.present(surface_texture);
+
+        game.profiler.end_frame().expect("profiler scope left open");
+        if let Some(results) = game
+            .profiler
+            .process_finished_frame(game.queue.get_timestamp_period())
+        {
+            self.game.gpu_timings = results;
+        }
     }
 }

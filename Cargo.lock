@@ -1537,6 +1537,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "wgpu",
+ "wgpu-profiler",
  "winit",
 ]
 
@@ -3559,6 +3560,17 @@ checksum = "44a62ead68aad7cd40ac9e2cd2b8ec64f32dfbad2765f429b9fb74b8b735869f"
 dependencies = [
  "naga",
  "wgpu-types",
+]
+
+[[package]]
+name = "wgpu-profiler"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a15a635a2a2ec0b9787589f17dbbffaa7960e779bcf0348a67f73c3e7665f9eb"
+dependencies = [
+ "parking_lot",
+ "thiserror 2.0.21",
+ "wgpu",
 ]
 
 [[package]]

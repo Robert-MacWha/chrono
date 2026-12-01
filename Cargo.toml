@@ -29,3 +29,4 @@ egui = { version = "0.37", features = ["default_fonts"] }
 egui-winit = "0.37"
 egui-wgpu = "0.37"
 mygraphics-shaders = { path = "crates/mygraphics-shaders" }
+wgpu-profiler = "0.28.0"

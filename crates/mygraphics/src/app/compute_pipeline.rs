@@ -5,7 +5,7 @@ use std::sync::{
 
 use anyhow::Result;
 use glam::Vec3A;
-use mygraphics::engine::Frame;
+use mygraphics::engine::{Frame, GameState};
 use mygraphics_shaders::ShaderConstants;
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
@@ -17,6 +17,7 @@ use wgpu::{
     util::{DownloadBuffer, TextureBlitter},
     wgt::TextureDescriptor,
 };
+use wgpu_profiler::{GpuProfiler, GpuProfilerSettings};
 use winit::dpi::PhysicalSize;
 
 #[allow(unused)]
@@ -257,31 +258,45 @@ impl RaymarchComputePipeline {
         queue.write_buffer(&self.constants, 0, bytemuck::bytes_of(constants));
     }
 
-    pub fn draw(&mut self, device: &Device, queue: &Queue, frame: &mut Frame) {
-        self.load_live_count(device, queue);
-        self.load_miss_count(device, queue);
+    pub fn draw(&mut self, state: &GameState, frame: &mut Frame) {
+        self.load_live_count(&state.device, &state.queue);
+        self.load_miss_count(&state.device, &state.queue);
 
         // Clear live count
         frame.encoder.clear_buffer(&self.voxels_buffer, 0, None);
-        queue.write_buffer(
+        state.queue.write_buffer(
             &self.live_count_buffer,
             0,
             bytemuck::cast_slice(&[0u32, 1, 1, 0]),
         );
 
         // Run render passes
-        let mut pass = frame.compute_pass("raymarch");
-        self.screen_to_voxel_pass
-            .draw(&mut pass, self.output_view.texture().size());
-        self.voxel_shade_pass
-            .draw(&mut pass, &self.live_count_buffer);
-        self.render_pass
-            .draw(&mut pass, self.output_view.texture().size());
-        drop(pass);
+        {
+            let mut scope = state.profiler.scope("raymarch", &mut frame.encoder);
+            {
+                let mut pass = scope.scoped_compute_pass("screen_to_voxel");
+                self.screen_to_voxel_pass
+                    .draw(&mut pass, self.output_view.texture().size());
+            }
+            {
+                let mut pass = scope.scoped_compute_pass("shade_voxel");
+                self.voxel_shade_pass
+                    .draw(&mut pass, &self.live_count_buffer);
+            }
+            {
+                let mut pass = scope.scoped_compute_pass("render");
+                self.render_pass
+                    .draw(&mut pass, self.output_view.texture().size());
+            }
+        }
 
         // Blit rendered texture to screen
-        self.blitter
-            .copy(device, &mut frame.encoder, &self.output_view, &frame.view);
+        self.blitter.copy(
+            &state.device,
+            &mut frame.encoder,
+            &self.output_view,
+            &frame.view,
+        );
     }
 
     fn load_live_count(&self, device: &Device, queue: &Queue) {

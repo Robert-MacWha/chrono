@@ -70,7 +70,11 @@ pub fn sd_menger(p: Vec3, count: usize) -> Hit {
 }
 
 pub fn op_repetition(p: Vec3, s: Vec3) -> Vec3 {
-    p - s * (p / s).round()
+    p - s * op_repetition_id(p, s)
+}
+
+pub fn op_repetition_id(p: Vec3, s: Vec3) -> Vec3 {
+    (p / s).round()
 }
 
 /// Rotates the shape by `q`. Applies the inverse rotation to the sample point.
