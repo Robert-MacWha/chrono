@@ -42,7 +42,6 @@ pub struct RaymarchComputePipeline {
     // HashMap(slot -> color)
     voxel_color_buffer: Buffer,
 
-    accumulation_view: TextureView,
     output_view: TextureView,
 
     screen_to_voxel_pass: ScreenToVoxelPass,
@@ -150,22 +149,6 @@ impl RaymarchComputePipeline {
             mapped_at_creation: false,
         });
 
-        let accumulation_texture = device.create_texture(&TextureDescriptor {
-            label: None,
-            size: Extent3d {
-                width: out_size.width,
-                height: out_size.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba32Float,
-            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let accumulation_view = accumulation_texture.create_view(&Default::default());
-
         let output_texture = device.create_texture(&TextureDescriptor {
             label: None,
             size: Extent3d {
@@ -222,7 +205,6 @@ impl RaymarchComputePipeline {
             live_list_buffer,
             voxel_position_buffer,
             voxel_color_buffer,
-            accumulation_view,
             output_view,
             screen_to_voxel_pass,
             voxel_shade_pass,
