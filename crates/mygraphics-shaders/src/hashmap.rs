@@ -4,7 +4,7 @@ use spirv_std::{
 };
 
 /// Maximum number of slots to check
-const MAX_PROBES: u32 = 16;
+const MAX_PROBES: u32 = 32;
 const EMPTY: u32 = 0;
 const EVICTION_THRESHOLD: u32 = 30;
 
@@ -21,7 +21,12 @@ pub fn insert(
 ) -> Option<(u32, u32)> {
     let check = check | 1;
     let mut slot = slot & (keys_cap - 1);
-    for _ in 0..MAX_PROBES {
+
+    let mut oldest_slot = u32::MAX;
+    let mut oldest_prev = 0u32;
+    let mut oldest_age = EVICTION_THRESHOLD;
+
+    for i in 0..MAX_PROBES {
         let prev = unsafe {
             atomic_compare_exchange::<
                 u32,
@@ -41,26 +46,36 @@ pub fn insert(
             return Some((slot, 0));
         }
 
-        // Expired value
-        if frame.wrapping_sub(last_seen[slot as usize]) > EVICTION_THRESHOLD {
-            // Try to evict the old value
-            let new_prev = unsafe {
-                atomic_compare_exchange::<
-                    u32,
-                    { Scope::QueueFamily as u32 },
-                    { Semantics::NONE.bits() },
-                    { Semantics::NONE.bits() },
-                >(&mut keys[slot as usize], check, prev)
-            };
-
-            // Successfully evicted, return slot
-            if new_prev == prev {
-                return Some((slot, 1));
-            }
+        // Expired value, record for eviction candidate
+        let age = frame.wrapping_sub(last_seen[slot as usize]);
+        if age > oldest_age {
+            oldest_age = age;
+            oldest_slot = slot;
+            oldest_prev = prev;
         }
 
         // Different value already inserted, try another slot
         slot = (slot + 1) & (keys_cap - 1);
+    }
+
+    // No empty slots were found, try evicting the candidate
+    let new_prev = unsafe {
+        atomic_compare_exchange::<
+            u32,
+            { Scope::QueueFamily as u32 },
+            { Semantics::NONE.bits() },
+            { Semantics::NONE.bits() },
+        >(&mut keys[oldest_slot as usize], check, oldest_prev)
+    };
+
+    if new_prev == oldest_prev {
+        // First to insert our key
+        return Some((oldest_slot, 1));
+    }
+
+    if new_prev == check {
+        // Another thread inserted our key first
+        return Some((oldest_slot, 0));
     }
 
     None // Table is full
