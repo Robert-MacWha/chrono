@@ -1,7 +1,7 @@
 #![no_std]
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, Quat, UVec3, Vec3, Vec3A, Vec4, vec2, vec3, vec4};
+use glam::{IVec3, Quat, UVec3, Vec3, Vec3A, Vec4, vec2, vec3};
 #[cfg(target_arch = "spirv")]
 use spirv_std::num_traits::Float;
 use spirv_std::{
@@ -14,13 +14,13 @@ use spirv_std::{
 
 use crate::{
     camera::Camera,
-    hash::{hash_ivec3, hash_vec3, pcg_hash},
+    hash::{hash_ivec3, pcg_hash},
     hashmap::insert,
     hit::{Hit, Material},
     rand::{rand_f32, rand_unit_vec3},
     ray::Ray,
     raymarch::voxel::{self, HALF_DIAG},
-    sdf::{op_repetition, op_repetition_id, op_rotation, sd_box, sd_plane, sd_sphere, sd_torus},
+    sdf::{op_rotation, sd_box, sd_plane, sd_sphere, sd_torus},
 };
 
 pub mod camera;
@@ -34,8 +34,8 @@ mod raymarch;
 pub mod sdf;
 
 const STEPS: usize = 256;
-const MAX_DIST: f32 = 128.;
-const SAMPLES: usize = 50;
+const MAX_DIST: f32 = 64.;
+const SAMPLES: usize = 30;
 #[allow(unused)]
 const EPSILON: f32 = 1e-2;
 const VOXEL_SIZE: f32 = 1. / 8.;
@@ -165,7 +165,8 @@ pub fn shade_voxel(
     let old = voxel_colors[slot as usize];
     let old_color = old.truncate();
     let n = old.w + 1.;
-    let alpha = (1. / n).max(0.04);
+
+    let alpha = (1. / n).max(0.005);
     voxel_colors[slot as usize] = Vec4::from((mix(old_color, color, alpha), n));
 }
 
@@ -230,34 +231,15 @@ fn voxel_color(
 fn world_sdf(constants: &ShaderConstants, show_hidden: bool) -> impl Fn(Vec3) -> Hit {
     let t = constants.frame as f32 / 100.;
     move |p| {
-        let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(
-            ((p.x / 100.) % 100.) / 100.,
-            0.8,
-            0.4,
-        ));
-        let mut sdf = ground;
+        let ground = sd_plane(p - vec3(0., -1., 0.), Vec3::Y).albedo(vec3(0.4, 0.4, 0.4));
 
-        if show_hidden {
-            let player_body = sd_box(
-                p - constants.camera.pos.to_vec3() + vec3(0.1, 0.4, 0.1),
-                vec3(0.2, 0.8, 0.2),
-            )
-            .albedo(Vec3::ONE);
-            let player_head =
-                sd_sphere(p - constants.camera.pos.to_vec3() - vec3(0., 0.9, 0.), 0.8)
-                    .albedo(Vec3::ONE)
-                    .emission(100., 0., 0.);
+        let roof = sd_box(p - vec3(-10., 5., -10.), vec3(20., 1., 20.)).albedo(vec3(0.8, 0.8, 0.8));
 
-            sdf = sdf.union(player_body).union(player_head);
-        }
-
-        let sphere = sd_sphere(p - vec3(0., 1., 3.), 0.5)
-            .albedo(vec3(0.7, 0.7, 0.75))
-            .emission(100., 100., 10.);
         let cube = sd_box(p - vec3(5., 2., 5.), vec3(1., 4., 4.))
             .albedo(vec3(0.8, 0.7, 0.4))
             .metallic(1.)
             .roughness(0.);
+
         let torus = sd_torus(
             op_rotation(
                 p - vec3(-5., 1., 5.),
@@ -268,22 +250,24 @@ fn world_sdf(constants: &ShaderConstants, show_hidden: bool) -> impl Fn(Vec3) ->
         .albedo(vec3(0.8, 0., 0.))
         .metallic(1.)
         .roughness(0.);
-        let light_r = sd_sphere(p - vec3(0., 1., 2.5), 0.3)
-            .albedo(vec3(1., 1., 1.))
-            .emission(50., 0., 0.);
-        let light_g = sd_sphere(p - vec3(0., 0., 2.), 0.3)
-            .albedo(vec3(1., 1., 1.))
-            .emission(0., 50., 0.);
-        let light_b = sd_sphere(p - vec3(0., 1., 1.5), 0.3)
-            .albedo(vec3(1., 1., 1.))
-            .emission(0., 0., 50.);
 
-        let light = light_r
-            .smooth_union(light_g, 0.2)
-            .smooth_union(light_b, 0.2);
+        let light_r = sd_sphere(p - vec3(0., 0., 2.), 0.3)
+            .albedo(vec3(1., 1., 1.))
+            .emission(10., 0., 0.);
+        let light_g = sd_sphere(p - vec3(0., 1., 2.), 0.3)
+            .albedo(vec3(1., 1., 1.))
+            .emission(0., 30., 0.);
+        let light_b = sd_sphere(p - vec3(0., 2., 2.), 0.3)
+            .albedo(vec3(1., 1., 1.))
+            .emission(0., 0., 10.);
 
-        sdf.smooth_union(torus, 0.4).union(sphere).union(cube)
-        // .union(light)
+        let light = light_r.union(light_b).union(light_g);
+
+        ground
+            .smooth_union(torus, 0.4)
+            .union(roof)
+            .union(cube)
+            .union(light)
     }
 }
 
@@ -300,37 +284,38 @@ fn normal(p: Vec3, sdf: impl Fn(Vec3) -> Hit) -> Vec3 {
 }
 
 /// Returns (direction, attenuation)
-fn scatter(seed: &mut u32, dir_in: Vec3, normal: Vec3, m: Material) -> (Vec3, Vec3) {
-    let v = dir_in.normalize();
-    let cos_i = Vec3::dot(-v, normal).clamp(0., 1.);
+fn scatter(seed: &mut u32, _: Vec3, normal: Vec3, m: Material) -> (Vec3, Vec3) {
+    // let v = dir_in.normalize();
+    // let cos_i = Vec3::dot(-v, normal).clamp(0., 1.);
 
     // Fresnel, colored for metals
-    let f0 = mix(Vec3::splat(0.04), m.albedo, m.metallic);
-    let f = f0 + (1. - f0) * (1. - cos_i).pow(5.);
+    // let f0 = mix(Vec3::splat(0.04), m.albedo, m.metallic);
+    // let f = f0 + (1. - f0) * (1. - cos_i).pow(5.);
 
     // Lobe weights
-    let w_spec = f;
-    let w_diff = (1. - f) * (1. - m.metallic) * m.albedo;
+    // let w_spec = f;
+    // let w_diff = (1. - f) * (1. - m.metallic) * m.albedo;
 
     // Probability of choosing the specular lobe
-    let p_spec = avg3(w_spec) / (avg3(w_spec) + avg3(w_diff)).max(EPSILON);
+    // let p_spec = avg3(w_spec) / (avg3(w_spec) + avg3(w_diff)).max(EPSILON);
 
     // Candidate directions
-    let rough = m.roughness * m.roughness;
-    let spec_dir = (v.reflect(normal) + rough * rand_unit_vec3(seed)).normalize();
+    // let rough = m.roughness * m.roughness;
+    // let spec_dir = (v.reflect(normal) + rough * rand_unit_vec3(seed)).normalize();
     let diff_dir = (normal + rand_unit_vec3(seed)).normalize();
+    (diff_dir, m.albedo)
 
-    let (mut dir, attenuation) = if rand_f32(seed) < p_spec {
-        (spec_dir, w_spec / p_spec.max(EPSILON))
-    } else {
-        (diff_dir, w_diff / (1. - p_spec).max(EPSILON))
-    };
+    // let (mut dir, attenuation) = if rand_f32(seed) < p_spec {
+    //     (spec_dir, w_spec / p_spec.max(EPSILON))
+    // } else {
+    //     (diff_dir, w_diff / (1. - p_spec).max(EPSILON))
+    // };
 
     // Mirror reflections pointing into surface
-    let dn = dir.dot(normal);
-    dir -= 2.0 * dn.min(0.) * normal;
+    // let dn = dir.dot(normal);
+    // dir -= 2.0 * dn.min(0.) * normal;
 
-    (dir, attenuation)
+    // (dir, attenuation)
 }
 
 fn background_color(dir: Vec3) -> Vec3 {
